@@ -1,0 +1,209 @@
+/* stylelint-disable */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 映剧AI 设计系统 — 紫夜电影感双色调
+   Primary #6366F1 (Indigo Violet) / Accent #F59E0B (Amber Gold)
+   背景: 接近黑色的深紫蓝, 电影银幕质感 */
+
+@font-face {
+  font-family: 'Source Han Mono SC';
+  src: url('https://resource-static.cdn.bcebos.com/fonts/SourceHanMonoSC-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    --radius: 0.375rem;
+    /* 浅色模式: 浅紫调 */
+    --background: 240 45% 98%;
+    --foreground: 234 35% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 234 35% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 234 35% 12%;
+    --primary: 239 84% 58%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 30% 93%;
+    --secondary-foreground: 234 35% 20%;
+    --muted: 240 30% 94%;
+    --muted-foreground: 235 15% 45%;
+    --accent: 35 92% 45%;
+    --accent-foreground: 30 60% 10%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 25% 87%;
+    --input: 240 25% 87%;
+    --ring: 239 84% 58%;
+    --chart-1: 239 84% 60%;
+    --chart-2: 258 70% 65%;
+    --chart-3: 220 70% 55%;
+    --chart-4: 35 92% 50%;
+    --chart-5: 280 60% 60%;
+    --success: 152 60% 40%;
+    --warning: 38 92% 45%;
+    --info: 205 80% 50%;
+    --sidebar-background: 240 40% 97%;
+    --sidebar-foreground: 234 30% 25%;
+    --sidebar-primary: 239 84% 58%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 240 35% 92%;
+    --sidebar-accent-foreground: 239 60% 40%;
+    --sidebar-border: 240 25% 88%;
+    --sidebar-ring: 239 84% 58%;
+    --gradient-primary: linear-gradient(135deg, hsl(239 84% 58%), hsl(258 70% 62%));
+    --gradient-card: linear-gradient(180deg, hsl(0 0% 100%), hsl(240 40% 97%));
+    --gradient-background: radial-gradient(1200px 600px at 80% -10%, hsl(245 60% 92% / 0.8), transparent);
+    --shadow-card: 0 2px 8px hsl(240 40% 40% / 0.08);
+    --shadow-hover: 0 8px 24px hsl(240 50% 40% / 0.16);
+  }
+
+  .dark {
+    /* 暗色模式: 紫夜电影感(默认) */
+    --background: 232 39% 8%;
+    --foreground: 235 35% 94%;
+    --card: 233 33% 11%;
+    --card-foreground: 235 35% 94%;
+    --popover: 233 33% 12%;
+    --popover-foreground: 235 35% 94%;
+    --primary: 239 84% 67%;
+    --primary-foreground: 240 40% 98%;
+    --secondary: 235 25% 17%;
+    --secondary-foreground: 235 25% 88%;
+    --muted: 235 25% 15%;
+    --muted-foreground: 235 15% 62%;
+    --accent: 38 92% 52%;
+    --accent-foreground: 30 60% 10%;
+    --destructive: 0 72% 58%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 235 25% 19%;
+    --input: 235 25% 22%;
+    --ring: 239 84% 67%;
+    --chart-1: 239 84% 67%;
+    --chart-2: 258 70% 70%;
+    --chart-3: 280 65% 65%;
+    --chart-4: 38 92% 55%;
+    --chart-5: 220 75% 60%;
+    --success: 152 55% 50%;
+    --warning: 38 92% 52%;
+    --info: 205 80% 60%;
+    --sidebar-background: 233 36% 9%;
+    --sidebar-foreground: 235 20% 78%;
+    --sidebar-primary: 239 84% 67%;
+    --sidebar-primary-foreground: 240 40% 98%;
+    --sidebar-accent: 235 28% 15%;
+    --sidebar-accent-foreground: 239 90% 80%;
+    --sidebar-border: 235 25% 16%;
+    --sidebar-ring: 239 84% 67%;
+    --gradient-primary: linear-gradient(135deg, hsl(239 84% 67%), hsl(258 70% 65%));
+    --gradient-card: linear-gradient(180deg, hsl(233 33% 12%), hsl(233 36% 10%));
+    --gradient-background: radial-gradient(1100px 500px at 85% -10%, hsl(245 60% 22% / 0.55), transparent);
+    --shadow-card: 0 2px 10px hsl(232 40% 3% / 0.5);
+    --shadow-hover: 0 10px 30px hsl(239 60% 30% / 0.25);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    font-family: 'Source Han Mono SC', 'PingFang SC', 'Microsoft YaHei', monospace;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    background-image: var(--gradient-background);
+    background-attachment: fixed;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+}
+
+@layer utilities {
+  /* 双色调图像: 默认紫调滤镜, hover 恢复原始色彩 */
+  .duotone-frame {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+  .duotone-frame img {
+    filter: grayscale(1) sepia(0.35) hue-rotate(200deg) saturate(2.2) brightness(0.92);
+    transition: filter 0.6s ease;
+  }
+  .duotone-frame:hover img {
+    filter: none;
+  }
+  .duotone-frame::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: hsl(245 60% 25% / 0.28);
+    mix-blend-mode: multiply;
+    pointer-events: none;
+    transition: opacity 0.6s ease;
+  }
+  .duotone-frame:hover::after {
+    opacity: 0;
+  }
+
+  /* 渐变文字 */
+  .gradient-text {
+    background-image: var(--gradient-primary);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  /* 电影取景框角标 */
+  .viewfinder-corners {
+    position: relative;
+  }
+  .viewfinder-corners::before,
+  .viewfinder-corners::after {
+    content: '';
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .viewfinder-corners::before {
+    top: 6px;
+    left: 6px;
+    border-top: 2px solid hsl(var(--primary) / 0.9);
+    border-left: 2px solid hsl(var(--primary) / 0.9);
+  }
+  .viewfinder-corners::after {
+    bottom: 6px;
+    right: 6px;
+    border-bottom: 2px solid hsl(var(--primary) / 0.9);
+    border-right: 2px solid hsl(var(--primary) / 0.9);
+  }
+
+  /* 网格胶片纹理 */
+  .film-grid {
+    background-image:
+      linear-gradient(hsl(var(--primary) / 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--primary) / 0.05) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  /* [v76i] 隐藏滚动条（保留滚动能力）：用于工作台等希望视觉干净的区域 */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+}

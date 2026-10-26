@@ -1,0 +1,996 @@
+/* 映剧AI 核心类型定义 */
+
+export type Role = 'user' | 'admin' | 'tenant_admin';
+
+export interface User {
+  id: string;
+  username: string;
+  password: string;
+  tenantId: string;
+  tenantName: string;
+  role: Role;
+  credits: number;
+  createdAt: string;
+  nickname?: string;
+  memberLevel?: string;
+  status?: string;
+}
+
+export type TenantStatus = 'enabled' | 'disabled';
+
+export interface Tenant {
+  id: string;
+  name: string;
+  status: TenantStatus;
+  quota: number;
+  usedQuota: number;
+  userCount: number;
+  projectCount: number;
+  createdAt: string;
+  permissions: string[];
+  tenantAdminPhone?: string;
+  tenantAdminName?: string;
+}
+
+export type ProjectType = '短剧' | '漫剧';
+export type ProjectStatus = 'draft' | 'producing' | 'completed';
+
+export type WorkflowNodeId =
+  | 'script'
+  | 'assets'
+  | 'storyboard'
+  | 'image'
+  | 'video'
+  | 'voice'
+  | 'subtitle'
+  | 'export';
+
+export interface WorkflowNode {
+  id: WorkflowNodeId;
+  name: string;
+  modelType: 'llm' | 'image' | 'video' | 'audio' | 'compound';
+  icon: string;
+}
+
+export interface ScriptScene {
+  id: string;
+  scene: string;
+  location: string;
+  characters: string[];
+  content: string;
+}
+
+export interface ProjectScript {
+  title: string;
+  logline: string;
+  scenes: ScriptScene[];
+  /* [v69] 角色描述维护（角色名 → 描述/AI 提示词），由角色信息 tab 编辑保存 */
+  characterDescriptions?: Record<string, string>;
+  /* [v185] 角色定位（角色名 → 男主角 / 女主角 / 男配 / 女配）。
+     由剧本生成第 6 步「角色描绘」按剧本设定自动写入，角色信息 tab 用它渲染标签并给主角置顶。 */
+  characterRoles?: Record<string, string>;
+  /* [v185] Step0 脑洞重构结论文本（选定走向 + 备选走向 + 主题内核 + 主角欲望/恐惧）。
+     与 projects.logline/background 的「用户原话」部分分离存储 —— 前端在项目信息输入框
+     下方以只读区展示它，用户编辑框里永远只有自己写的内容。 */
+  brainstorm?: string;
+  /* [v184] Step1 故事大纲（纯文本），同样只读展示 */
+  outline?: string;
+}
+
+export type AssetKind = '场地' | '人物' | '道具';
+
+export interface Asset {
+  id: string;
+  kind: AssetKind;
+  name: string;
+  /* [v79] 资产英文名（生成提示词名称文字用） */
+  nameEn?: string;
+  description: string;
+  imageUrl: string;
+  status: 'pending' | 'done' | 'failed';
+  tags?: string[];
+  visibility?: 'private' | 'public';
+  publicStatus?: 'private' | 'pending' | 'approved' | 'rejected';
+  rejectReason?: string;
+  projectId?: string;
+  userId?: string;
+  createdAt?: string;
+  /* [v73] 审核状态：draft 草稿（默认）/ approved 已批准 / rejected 已拒绝 */
+  reviewStatus?: AssetReviewStatus;
+  /* [v76g] 角色年龄变体：父角色资产 id（根角色为 null）/ 年龄代码 / 年龄名称 */
+  roleId?: string;
+  ageCode?: string;
+  ageName?: string;
+  /* [v80h] 剧本角色信息描述（script.content.characterDescriptions[资产名]），卡片展示用 */
+  scriptDescription?: string;
+  /* [B6-需求3] 火山虚拟人像库素材 ID：非空表示该角色图已同步到火山 */
+  volcAssetId?: string;
+  /* [v210] 参考图配置（持久化）：四大参考图 + 道具九宫格，刷新/重进工作台后回显 */
+  refImages?: AssetRefConfig | null;
+  /* [v217] 年龄段音色：参考音频 URL（未上传为 null）+ 激活开关 */
+  voiceUrl?: string | null;
+  voiceEnabled?: boolean;
+  /* [v219c] 音色特征描述（如「低厚温润的中年男声」）：有值时拼进视频提示词，提升音色还原度 */
+  voiceDesc?: string | null;
+}
+
+/* [v210] 资产参考图配置（存 assets.ref_images） */
+export interface AssetRefConfig {
+  人物?: string[];
+  服饰?: string[];
+  发型?: string[];
+  鞋子?: string[];
+  /* 道具/场地：九宫格参考图 + 参考数量 */
+  prop?: string[];
+  refCount?: number;
+}
+
+/* [v73] 资产图片审核状态：[v75] 新增 candidate（候选）—— draft 草稿 / candidate 候选 / approved 定稿 / rejected 淘汰 */
+export type AssetReviewStatus = 'draft' | 'candidate' | 'approved' | 'rejected';
+
+/* [v219] 视频制作「添加人物造型」全屏选择器：角色 → 年龄段 → 造型 三级树。
+   imageUrl 是后端挑好的**已批准那张图**（没有再回落封面），所以前端不需要再判断审核状态。 */
+export interface PersonLook {
+  id: string;
+  name: string;
+  imageUrl: string;
+  /* [v227] 该造型自己存的参考图配置（人物/服饰/发型/鞋子）：
+     工作台「造型反推」直接拿它把服饰/发型/鞋子填回当前资产，省一次请求 */
+  refImages?: AssetRefConfig | null;
+}
+
+export interface PersonAge {
+  id: string;
+  name: string;
+  looks: PersonLook[];
+}
+
+export interface PersonRole {
+  id: string;
+  name: string;
+  imageUrl: string;
+  ages: PersonAge[];
+}
+
+/* [v77] 视觉风格：system 系统预设（所有人可见）/ user 用户自建（仅本人可见） */
+export interface VisualStyle {
+  id: string;
+  scope: 'system' | 'user';
+  name: string;
+  /* 风格定义：确认风格后拼进资产生成提示词（可为空 = 不强限定画面风格） */
+  definition: string;
+  imageUrl: string;
+  sortNo?: number;
+  createdAt?: string;
+}
+
+/**
+ * [v236c] 系统音色库条目（后台维护，用户端只读）。
+ *
+ * **一个音色 = 一个名字 + 一段参考音频**。消费端唯一：资产管理 → 角色 → 年龄段 → 音色弹窗里的
+ * 「系统音色」列表；选中后前端调 `POST /assets/{id}/voice-preset`，后端把 `audioUrl`
+ * 写进该年龄段资产的 `voice_url`，随后作为 Seedance `reference_audio` 交给上游（只给声线，不给台词）。
+ *
+ * ⚠️ 这里没有 voiceId：那是 TTS 配音（`shots.tts_voice` → MiniMax）那条链的东西，与本功能无关。
+ */
+export interface VoicePreset {
+  id: string;
+  /** 音色中文名 */
+  name: string;
+  /** 音色参考音频 URL —— 这条记录的实质内容 */
+  audioUrl: string;
+  /**
+   * 音色描述（一句话，如「低厚温润的中年男声」）。**只用于展示**（后台列表 + 资产选音色弹窗），
+   * 不写进视频提示词 —— 写进提示词的是 `assets.voice_desc`。
+   */
+  description?: string;
+  sortNo?: number;
+  status?: 'enabled' | 'disabled';
+}
+
+export type VoicePresetSaveBody = Omit<VoicePreset, 'id'>;
+
+/* [v78] 任务提示词模板：admin 后台维护，生成链路按模板渲染（node 节点维度） */
+export interface PromptTemplate {
+  id: string;
+  /* 任务节点: asset_character=角色资产 / asset_location=场地资产 / asset_prop=道具资产 / image=资产生图(兼容) / video=视频生成 / script=剧本生成 / storyboard=分镜生成 / prompt_expand=提示词扩写 / voice=配音
+     [v184] 新增剧本五阶段节点: script_brainstorm / script_outline / script_beat_sheet / script_draft / script_polish */
+  node: string;
+  /* [v79] 用途: generate=生成拼接 / expand=提取输出格式 */
+  purpose?: string;
+  name: string;
+  /* 模板内容（{kind}{name}{enName}{content}{style} 占位符） */
+  template: string;
+  enabled: number;
+  sortNo?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/* [v184] 剧本生成五阶段工作流的一个阶段（后台「剧本生成流程」页用）。
+   能力边界：stageCode 由后端代码分派落库逻辑，**不支持后台新增阶段**；
+   能改的是 stageName / sortNo / enabled / modelCode / perEpisode，
+   提示词正文不在本对象里 —— 按 promptNode 去任务提示词接口取（同一份提示词只有一处真相）。 */
+export interface WorkflowStage {
+  id: string;
+  /* brainstorm / outline / beat_sheet / draft / polish —— 决定产物写哪张表，不可改 */
+  stageCode: string;
+  /* 后台显示的步骤名（可改） */
+  stageName: string;
+  /* 对应提示词节点（可改，但要与占位符契约一致，一般不动） */
+  promptNode: string;
+  stageDesc?: string;
+  sortNo: number;
+  /* 1=启用 0=跳过（全部为 0 时整个五阶段自动回退旧的单次调用生成） */
+  enabled: number;
+  /* 该步指定模型 code；空=跟随 script 节点默认模型 */
+  modelCode?: string;
+  /* 1=按集循环调用（Step3/Step4）；0=整项目一次 */
+  perEpisode: number;
+}
+
+/* [v79] 任务节点选项（admin 提示词模板管理用）：资产生图按资产类型拆三类 */
+/* [v174-需求9] 新增「任务级提示词」节点 —— 原先这些提示词硬编码在 Java 里、后台改不到，
+   现全部可在「任务提示词管理」页编辑。每个 node 一条 generate 模板；
+   占位符形如 {script} / {count}，各节点可用占位符见模板正文里出现的那几个。 */
+export const PROMPT_NODE_OPTIONS: { value: string; label: string }[] = [
+  { value: 'asset_character', label: '角色资产' },
+  { value: 'asset_location', label: '场地资产' },
+  { value: 'asset_prop', label: '道具资产' },
+  /* [v174] 已删除旧「资产生图(旧)」节点（image）—— 三类资产节点是唯一入口，不再做二级回退 */
+  { value: 'asset_extract', label: '资产提示词提取' },
+  { value: 'script_generate', label: '剧本生成' },
+  /* [v184] 剧本五阶段工作流（《爆款短剧 AI 编剧五阶段工作流》接入）——
+     五个阶段各自一个提示词节点，后台可分别改正文；顺序/开关/模型在「剧本生成流程」页配置。 */
+  { value: 'script_brainstorm', label: 'Step0 脑洞重构' },
+  { value: 'script_outline', label: 'Step1 故事大纲' },
+  { value: 'script_beat_sheet', label: 'Step2 分集规划' },
+  { value: 'script_draft', label: 'Step3 单集初稿' },
+  { value: 'script_polish', label: 'Step4 剧本精修' },
+  /* [v185] 第 6 步「角色描绘」——提示词节点编号沿用 prompt_templates 既有的 0 起序列
+     （Step0…Step4），故这里是 Step5；它在工作流里的顺序是第 6 个（sort_no=6）。 */
+  { value: 'script_cast_profile', label: 'Step5 角色描绘' },
+  { value: 'script_character', label: '角色小传' },
+  { value: 'script_rewrite', label: '剧集重写' },
+  { value: 'storyboard', label: '分镜生成' },
+  { value: 'lens_generate', label: '分镜镜头生成' },
+  { value: 'prompt_expand', label: '提示词提取骨架' },
+  { value: 'prompt_optimize', label: '提示词优化' },
+  { value: 'style_layer', label: '画面风格层' },
+  { value: 'video_reverse', label: '视频拆解理解' },
+  /* [v237] 口播视频生成：两档分段各一条独立模板（用户要求「15 秒 / 30 秒要在后台配模板」）。
+     为什么两档不合并成一条：`renderCustom` 取的是「该节点首个启用模板」，
+     同一节点无法区分档位 —— 合并等于把 15s 与 30s 的差异写死在 Java 里，后台改不了。 */
+  { value: 'narration_prompt_15', label: '口播提示词·15 秒' },
+  { value: 'narration_prompt_30', label: '口播提示词·30 秒' },
+  /* [v240] 参考图分类（前置阶段）。⚠️ 这条模板的输出是**给代码解析的 JSON 契约**，
+     不是给模型自由发挥的文案：改它等于改接口，字段名/枚举写错会让识别结果整体作废。
+     不配也能跑（代码里有内置契约兜底）。 */
+  { value: 'narration_classify', label: '口播参考图分类' },
+  { value: 'video', label: '视频生成' },
+  { value: 'script', label: '剧本生成(旧)' },
+  { value: 'voice', label: '配音' },
+];
+
+/* [v79] 模板用途选项 */
+export const PROMPT_PURPOSE_OPTIONS: { value: string; label: string }[] = [
+  { value: 'generate', label: '生成拼接' },
+  { value: 'expand', label: '提取输出格式' },
+];
+
+/* [v73] 资产图片历史（一个资产可有多张生成图，逐张可审核） */
+export interface AssetImage {
+  id: string;
+  assetId: string;
+  imageUrl: string;
+  reviewStatus: AssetReviewStatus;
+  modelCode?: string;
+  prompt?: string;
+  source?: 'generate' | 'regenerate' | 'upload';
+  createdAt?: string;
+}
+
+/* 资产引用记录（反向追溯） */
+export interface AssetReference {
+  id: string;
+  projectId: string;
+  projectName: string;
+  shotId?: string;
+  sceneId?: string;
+  createdAt: string;
+}
+
+/* 视频生成参数 */
+export interface ShotGenerationParams {
+  aspectRatio?: string;
+  resolution?: string;
+  model?: string;
+  parameters?: Record<string, unknown>;
+  /** v41(任务4): 生成模式 text2video / image2video（图生视频）
+   *  [v129] 新增 reference2video（参考生视频，r2v 多图参考）；image2video 保留给首帧图生（i2v） */
+  mode?: 'text2video' | 'image2video' | 'reference2video';
+}
+
+export interface Storyboard {
+  id: string;
+  shot: number;
+  scene: string;
+  description: string;
+  dialogue: string;
+  duration: string;
+  imageUrl?: string;
+  videoStatus?: 'pending' | 'done' | 'failed';
+  voiceStatus?: 'pending' | 'done' | 'failed';
+  /** v54: 配音音频 URL */
+  voiceUrl?: string;
+}
+
+export interface SubtitleItem {
+  id: string;
+  index: number;
+  text: string;
+  start: string;
+  end: string;
+}
+
+export type AspectRatio = '9:16' | '16:9' | '4:3' | '3:4' | '1:1';
+export type VideoResolution = '720P' | '480P';
+export type DayNight = 'day' | 'night';
+export type IndoorOutdoor = 'indoor' | 'outdoor';
+export type ShotStatus = 'pending' | 'rendering' | 'done' | 'failed';
+
+/* 集（episode） */
+export interface Episode {
+  id: string;
+  projectId: string;
+  episodeNo: number;
+  title: string;
+  logline: string;
+  coreConflict: string;
+  positioning: string;
+  createdAt?: string;
+  updatedAt?: string;
+  scenes?: SceneMeta[];
+}
+
+/* 幕（scene）概要（树形列表用） */
+export interface SceneMeta {
+  id: string;
+  episodeId: string;
+  sceneNo: number;
+  title: string;
+  /** [v193-需求1] 场景地点（真地名，如「医院走廊」）。老项目/反向拆解为 null|''，
+   *  展示与出图一律走 `place || title` 回落，不要直接渲染 place。 */
+  place?: string | null;
+  dayNight: DayNight;
+  indoorOutdoor: IndoorOutdoor;
+  summary: string;
+  characters: string[];
+  props: string[];
+  content?: string;
+  endState: string;
+  shootNotes: string;
+  shotCount?: number;
+  shotDoneCount?: number;
+}
+
+/* 幕（scene）完整 */
+export interface Scene extends SceneMeta {
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/* 分镜（shot） */
+export interface Shot {
+  id: string;
+  projectId: string;
+  sceneId: string | null;
+  sceneNo: string;
+  shotNo: number;
+  shotSize: string;
+  cameraMovement: string;
+  promptImage: string;
+  promptVideo: string;
+  dialogue: string;
+  narration: string;
+  subtitleText: string;
+  ttsVoice: string;
+  ttsSpeed: number;
+  durationSec: number;
+  status: ShotStatus;
+  assetMap: Record<string, unknown>;
+  refFrameAssetId?: string | null;
+  imageUrl: string;
+  videoStatus: 'pending' | 'rendering' | 'generating' | 'done' | 'success' | 'failed';
+  voiceStatus: 'pending' | 'done' | 'failed';
+  videoUrl: string;
+  /** v54: 配音音频 URL（voiceUrl 非空时可试听） */
+  voiceUrl?: string;
+  /** v56: 配音情感（配音节点选择，仅记录展示） */
+  voiceEmotion?: string;
+  /** v27: 8api 异步任务进度(0-100)与失败原因 */
+  videoProgress?: number;
+  videoError?: string;
+  /** v27: 8api 异步任务ID */
+  videoTaskId?: string;
+  title?: string;
+  visualDescription?: string;
+  motionDescription?: string;
+  cameraMovementDescription?: string;
+  characterAction?: string;
+  originalDialogue?: string;
+  refImages?: string[];
+  refVideoUrl?: string;
+  /** [v221] 参考视频（≤3 段，Seedance 2.0 参考生视频）；refVideoUrl 是旧单值字段，后端会回落兼容 */
+  refVideoUrls?: string[];
+  linkedAssets?: string[];
+  generationParams?: ShotGenerationParams;
+  firstFrameUrl?: string;
+  /** [v151] 图生视频-首尾帧：尾帧图 URL（与 firstFrameUrl 成对，Ark 侧 role=last_frame） */
+  lastFrameUrl?: string;
+  /** v41(任务1/2): 角色状态（分镜详情角色表） */
+  startCharacterState?: string;
+  endCharacterState?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** [v66-问题2] 镜头视频生成历史（shot_video_history 表） */
+export interface VideoHistoryItem {
+  id: string;
+  shotId: string;
+  projectId: string;
+  userId?: string;
+  videoUrl: string;
+  /** [v114] 视频首帧封面图 URL（历史列表缩略图优先用它，不再显示角色主造型） */
+  coverUrl?: string;
+  videoStatus: 'done' | 'failed';
+  modelCode?: string;
+  aspectRatio?: string;
+  resolution?: string;
+  durationSec?: number;
+  prompt?: string;
+  error?: string;
+  createdAt?: string;
+  /** [v81] 审核状态：candidate / approved / rejected（'' 表示未审核，对齐资产生成记录审核流） */
+  reviewStatus?: string;
+}
+
+/** [v89] 分镜镜头：一个分镜（SB01）下的镜头（SH01/SH02...），字段对齐「镜头生成」面板 */
+export interface ShotLens {
+  id: string;
+  shotId: string;
+  projectId: string;
+  lensNo: number;
+  title: string;
+  shotSize: string;
+  /** [v154] 机位角度枚举（平视/俯拍/仰拍/过肩/主观POV/侧拍），不再是自由文本 */
+  cameraPosition: string;
+  cameraMovement: string;
+  mood: string;
+  cameraDescription: string;
+  characterAction: string;
+  originalDialogue: string;
+  durationSec: number;
+  /** [v154 导演表] 轴线 LR/RL/-（正反打锁轴） */
+  axis?: string;
+  /** [v154 导演表] 情绪节拍 铺垫/推进/冲突/爆发/回落 */
+  beat?: string;
+  /** [v154 导演表] 声音设计 环境声/音效为主/静场/无 */
+  soundDesign?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  /* [v162] 项目基础信息：一句话概括 + 项目背景（原先寄生在 script.logline 上，互相覆盖） */
+  logline?: string;
+  background?: string;
+  /* [v185] 用户**原始**输入（AI 永不写入）。项目信息面板的输入框绑这一对字段，
+     AI 走向在下方只读区（读 script.brainstorm）—— 两者分离，用户原话不会被生成结果污染。
+     老数据（V18 迁移前）后端会回落返回合并值，前端无需特判。 */
+  loglineOriginal?: string;
+  backgroundOriginal?: string;
+  type: ProjectType;
+  status: ProjectStatus;
+  currentNode: WorkflowNodeId;
+  aspectRatio: AspectRatio;
+  videoResolution: VideoResolution;
+  /* [v211] 是否需要剧本：false → 顶部导航不出现「剧本管理」（跳过剧本，分镜里手动搭拍摄脚本）。
+     老项目该字段可能为 undefined，按「需要」处理。 */
+  needScript?: boolean;
+  totalEpisodes?: number;
+  tenantId: string;
+  ownerId: string;
+  createdAt: string;
+  updatedAt: string;
+  script?: ProjectScript;
+  assets: Asset[];
+  storyboards: Storyboard[];
+  subtitles: SubtitleItem[];
+  exportProgress: number;
+  exportUrl?: string;
+  /* [v162-2] 已生成幕数（后端 scenes 计数）。「自动生成资产」弹窗据此默认选中
+     **有剧本**的项目 —— 原先固定选列表第一个（= 最新创建的），新建项目常常 0 幕 →
+     候选列表为空，用户误以为自动生成坏了。 */
+  sceneCount?: number;
+  /* [v181][bugfix] 分镜总数（后端统计）。卡片「当前进度」按与详情页一致的
+     4 节点（剧本/资产/分镜/合成导出）判定，其中「分镜」节点靠它判定；
+     其余三节点用 sceneCount / assets / exportProgress（列表接口已有）。
+     不再读失修的 currentNode。 */
+  shotCount?: number;
+}
+
+export type ModelType = 'llm' | 'image' | 'video' | 'audio' | 'chat' | 'completion' | 'tts' | 'asr' | 'embedding' | 'vision' | 'reasoning' | '3d';
+
+/* 模型类型选项（后台可配置的下拉集合） */
+export interface ModelTypeOption {
+  code: string;
+  name: string;
+  icon?: string;
+  sortOrder?: number;
+  status?: 'enabled' | 'disabled';
+}
+
+export type ProviderAuthType = 'bearer' | 'api-key' | 'custom';
+export type ProviderProtocol = 'openai' | 'native' | 'dashscope-video' | 'ark-video';
+
+export interface ModelProvider {
+  id: string;
+  name: string;
+  type: ModelType;
+  apiUrl: string;
+  models: string[];
+  status: 'active' | 'inactive';
+  latency: number;
+  authType?: ProviderAuthType;
+  protocol?: ProviderProtocol;
+  customHeaders?: Record<string, string>;
+  remark?: string;
+  testStatus?: 'untested' | 'passed' | 'failed';
+  hasKey?: boolean;
+}
+
+/* 模型目录条目（管理员配置，用户只读选择） */
+export interface CatalogModel {
+  id: string;
+  providerId: string;
+  providerName?: string;
+  code: string;
+  name: string;
+  type: ModelType;
+  upstreamModel?: string;
+  isDefault: boolean;
+  status: 'enabled' | 'disabled';
+  priceRate: number;
+  channels?: { total: number; enabled: number };
+  /** 演示渠道（无 API Key），生成结果为占位内容 */
+  simulated?: boolean;
+  /** [v133] 视频子类型：text2video | image2video | reference2video，非视频为 null */
+  videoSubType?: string | null;
+  /** [v145] 视频最大时长上限（秒）：仅 video 类型有值，null=按模型族回退（2.5→30，其余→15） */
+  maxDuration?: number | null;
+}
+
+export interface ThirdPartyLog {
+  id: string;
+  time: string;
+  nodeName: string;
+  providerName: string;
+  modelCode: string;
+  upstreamModel: string;
+  endpoint: string;
+  method: string;
+  requestParams: Record<string, unknown>;
+  statusCode: number | null;
+  status: 'success' | 'failed' | 'error';
+  responseBody: unknown;
+  error: string;
+  taskId: string;
+  durationMs: number;
+  /* [V8] 多模态调用的输入图片帧数（视频拆解视觉理解等）；普通文本调用为 null */
+  imageFrames?: number | null;
+}
+
+/* 模型渠道（多供应商/多 key，按优先级故障转移） */
+export interface ModelChannel {
+  id: string;
+  modelCatalogId: string;
+  providerId: string;
+  providerName: string;
+  providerType: string;
+  apiKeyTail: string;
+  priority: number;
+  weight: number;
+  enabled: boolean;
+  lastStatus: 'ok' | 'fail' | 'unknown';
+  lastError: string;
+  timeout: number | null;
+  retries: number | null;
+  remark: string;
+  stats: { success: number; fail: number };
+}
+
+/* 渠道 24h 统计 */
+export interface ChannelStatistics {
+  success: number;
+  fail: number;
+  total: number;
+  successRate: number;
+}
+
+/* 待审核资产（含提交人/来源项目） */
+export interface PendingAsset {
+  id: string;
+  kind: AssetKind;
+  name: string;
+  description: string;
+  imageUrl: string;
+  visibility: 'private' | 'public';
+  publicStatus: 'private' | 'pending' | 'approved' | 'rejected';
+  rejectReason?: string;
+  submitter: string;
+  projectName: string;
+  createdAt?: string;
+}
+
+export interface NodeModelConfig {
+  providerId: string;
+  modelId: string;
+  apiKey: string;
+  timeout: number;
+  retries: number;
+}
+
+export interface CreditTransaction {
+  id: string;
+  time: string;
+  projectId: string;
+  nodeName: string;
+  modelName: string;
+  tokens: number;
+  credits: number;
+  balanceAfter: number;
+  type: 'recharge' | 'consume' | 'refund';
+  status: 'success' | 'failed' | 'anomaly';
+}
+
+/** [v134] 积分累计（服务端聚合）。
+ *  /points 的 transactions 只返回最近 200 条，对列表求和会把「累计充值」算成 0，
+ *  累计口径必须以这三个服务端聚合值为准。 */
+export interface PointsTotals {
+  recharge: number;
+  consume: number;
+  refund: number;
+}
+
+export interface CallLog {
+  id: string;
+  time: string;
+  nodeId: WorkflowNodeId;
+  nodeName: string;
+  providerName: string;
+  modelName: string;
+  status: 'success' | 'failed' | 'timeout' | 'retrying';
+  duration: number;
+  tokens: number;
+  credits: number;
+  error?: string;
+  retryCount: number;
+  channelId: string | null;
+  failover: boolean;
+  attemptedChannels: { channelId: string; providerName: string; ok: boolean; reason?: string }[];
+}
+
+export interface BillingRule {
+  nodeId: WorkflowNodeId;
+  nodeName: string;
+  tokenMultiplier: number;
+  tokenToCredit: number;
+  alertThreshold: number;
+  aspectMultipliers?: Record<string, number>;
+  resolutionMultipliers?: Record<string, number>;
+  typeMultipliers?: Record<string, number>;
+}
+
+export interface AnomalyRecord {
+  id: string;
+  time: string;
+  tenantName: string;
+  username: string;
+  nodeName: string;
+  modelName: string;
+  credits: number;
+  reason: string;
+  resolved: boolean;
+}
+
+/* 租户子后台 */
+
+export interface TenantUser {
+  id: string;
+  username: string;
+  nickname: string | null;
+  phone: string | null;
+  credits: number;
+  status: string;
+  role: string;
+  created_at: string;
+}
+
+export interface TenantDashboard {
+  userCount: number;
+  projectCount: number;
+  totalConsumption: number;
+  trend: { date: string; credits: number }[];
+}
+
+export interface TenantStatistics {
+  callCount: number;
+  consumption: number;
+  rechargeAmount: number;
+}
+
+/* 套餐配置 */
+
+export interface RechargePackage {
+  id: string;
+  name: string;
+  price: number;
+  credits: number;
+  bonusCredits: number;
+  isLimited: boolean;
+  discount: number;
+  status: 'enabled' | 'disabled';
+  salesCount: number;
+  createdAt: string;
+}
+
+export interface MemberLevel {
+  id: string;
+  level: 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
+  name: string;
+  discount: number;
+  benefits: string;
+  status: 'enabled' | 'disabled';
+}
+
+export interface RedeemRecord {
+  id: string;
+  code: string;
+  credits: number;
+  status: number;
+  usedAt: string;
+  expireAt: string;
+  remark?: string | null;
+}
+
+export interface RedemptionCode {
+  id: string;
+  code: string;
+  tenant_id: string | null;
+  credits: number;
+  status: number;
+  expire_at: string;
+  used_by: string | null;
+  used_at: string | null;
+  created_by: string | null;
+  remark: string | null;
+  created_at: string;
+}
+
+/* ---------------- v59 成片剪辑工作台 ---------------- */
+
+/** 时间线片段：in/out = 片段在源视频中的裁剪区间（秒）；muted = 该片段配音静音 */
+export interface TimelineClip {
+  shotId: string;
+  in: number;
+  out: number;
+  muted?: boolean;
+}
+
+/** 成片记录（每次「组装成片」一条，可多版本对比/下载/删除） */
+export interface RenderOutputItem {
+  id: string;
+  episodeNo: number;
+  url?: string | null;
+  durationMs?: number | null;
+  clipCount?: number | null;
+  withVoice?: boolean;
+  /** rendering / done / failed */
+  status: string;
+  progress?: number | null;
+  error?: string | null;
+  createdAt?: string | null;
+}
+
+/* ================= [B6] 视频拆解（外链/上传 → 可编辑初稿） ================= */
+/** 拆解出的分镜草稿 */
+export interface ReversedShot {
+  shotNo: number;
+  sceneNo: string;
+  startSec?: number;
+  durationSec?: number;
+  title?: string;
+  shotSize?: string;
+  cameraAngle?: string;
+  cameraMovement?: string;
+  visualDescription?: string;
+  motionDescription?: string;
+  characterAction?: string;
+  promptImage?: string;
+  promptVideo?: string;
+  dialogue?: string;
+  narration?: string;
+}
+
+/** 拆解出的资产草稿 */
+export interface ReversedAsset {
+  kind: string;
+  name: string;
+  description?: string;
+  promptImage?: string;
+}
+
+/** [v162] 拆解出的单个镜头草稿（分镜下的二级结构）
+ *  用户优化点3：「导入视频 15s 分镜分成三个了，应该要放在分镜镜头里面」
+ *  → 15s 内 = 1 个分镜 + N 个镜头；超过 15s 由大模型判断分镜/镜头数。 */
+export interface ReversedLens {
+  lensNo: number;
+  startSec?: number;
+  durationSec?: number;
+  title?: string;
+  shotSize?: string;
+  cameraAngle?: string;
+  cameraMovement?: string;
+  description?: string;
+  characterAction?: string;
+  dialogue?: string;
+}
+
+/** [v162] 拆解出的「分镜组」草稿（= 落库后的 1 条 shots + N 条 shot_lenses） */
+export interface ReversedShotGroup {
+  shotNo: number;
+  sceneNo: string;
+  startSec?: number;
+  durationSec?: number;
+  title?: string;
+  shotSize?: string;
+  cameraAngle?: string;
+  cameraMovement?: string;
+  visualDescription?: string;
+  motionDescription?: string;
+  characterAction?: string;
+  promptImage?: string;
+  promptVideo?: string;
+  dialogue?: string;
+  narration?: string;
+  /** 该分镜下包含的镜头（落库为 shot_lenses） */
+  lenses?: ReversedLens[];
+}
+
+/** 拆解结果（预览态） */
+export interface VideoReverseResult {
+  videoType?: string;
+  hasDialogue?: boolean;
+  hasNarration?: boolean;
+  summary?: string;
+  visualStyle?: string;
+  title?: string;
+  logline?: string;
+  coverUrl?: string;
+  /** [v172-优化点4] 源视频地址：优先 MinIO 永久对象 URL（可播放、不再删除），
+   *  无转存对象时回落到抖音分享链接 */
+  sourceVideoUrl?: string;
+  durationMs?: number;
+  episodes?: Episode[];
+  shots?: ReversedShot[];
+  /** [v162] 二级结构：分镜 → 镜头（预览按这个渲染，落库也按它写） */
+  groups?: ReversedShotGroup[];
+  assets?: ReversedAsset[];
+}
+
+/** 拆解任务轮询响应 */
+export interface VideoReverseTaskResp {
+  taskId: string;
+  /** pending / running / done / failed / committed */
+  status: string;
+  stage?: string;
+  progress?: number;
+  error?: string;
+  projectId?: string;
+  result?: VideoReverseResult;
+}
+
+/** [v237] 口播视频生成任务轮询响应（与项目无关：任务跑在项目创建之前） */
+export interface NarrationTaskDto {
+  id: string;
+  /** running / done / failed */
+  status: string;
+  /** 当前步骤文案（内联展示，不弹 toast） */
+  currentStep: string;
+  /** 分段档位 15 / 30 */
+  segmentSeconds: number;
+  /** 参考图 URL，按上传顺序（图片1…图片9） */
+  refImages: string[];
+  sourceKind: string;
+  sourceUrl: string;
+  /** done 时有值：含「片段1：」「片段2：」标识的全文 */
+  resultPrompt: string;
+  /** 解析出的片段数 = 将创建的分镜数 */
+  fragmentCount: number;
+  error: string;
+}
+
+/** [v239] 右侧任务栏的口播任务列表项（不带 resultPrompt 全文，列表接口轻量）
+ *  为什么需要：任务中心每轮轮询都重建整份列表 → 只插本地条目会被下一轮冲掉，
+ *  所以口播任务必须像 asset/script/video 一样有真实的后端列表来源。 */
+export interface NarrationTaskBriefDto {
+  id: string;
+  /** running / done / failed */
+  status: string;
+  currentStep: string;
+  segmentSeconds: number;
+  fragmentCount: number;
+  /** 已落库生成的项目 id（空 = 还没点「下一步」建项目） */
+  projectId: string;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** [v240] 单张图的分类结果（后端已归一化：长度恒等于图片数，kind 必在枚举内） */
+export interface NarrationClassifyItem {
+  index: number;
+  /** character / scene / prop / costume / hairstyle / shoes / unknown */
+  kind: string;
+  name: string;
+  /** 0~1，<0.6 前端标「待确认」 */
+  confidence: number;
+  evidence: string;
+  /** [v242] 人物专用年龄段（婴儿/幼儿/儿童/少年/青年/成年/中年/老年/高龄）；
+   *  落库时要建「年龄段」节点，没它人物资产就是一行扁平记录 */
+  age?: string;
+}
+
+/** [v240] 分类任务轮询响应（弹窗内用，不关窗） */
+export interface NarrationClassifyDto {
+  id: string;
+  /** running / done / failed */
+  status: string;
+  currentStep: string;
+  /** done 时有值 */
+  items: NarrationClassifyItem[];
+  error: string;
+}
+
+/** [V10] 一键生成流程（分镜 → 分镜镜头 → 自动匹配资产 → 提示词提取 → 视频生成）
+ *  后端后台异步执行（关页面也继续），可按阶段暂停/恢复；各阶段在任务中心折叠展示 */
+export interface Pipeline {
+  id: string;
+  projectId: string;
+  episodeId: string;
+  /** running / paused / done / failed / canceled */
+  status: string;
+  /** storyboard / lens / asset / prompt / video / compose / done */
+  stage: string;
+  /** [V12-问题1] 起点阶段：本次流程从哪一步开始跑（storyboard/lens/asset/prompt/video） */
+  startStage: string;
+  /** [V11] 终点阶段：跑到该阶段结束即收尾为 done（storyboard/lens/asset/prompt/video/compose） */
+  lastStage: string;
+  /** [V11-②] 视频全部出片后是否自动组装成片 */
+  renderCompose: boolean;
+  /** [V11-②] 组装成片是否混入配音（一键流程默认 false） */
+  renderWithVoice: boolean;
+  stageDone: number;
+  stageTotal: number;
+  /** 视频模型 code（默认 doubao-seedance-2-0-mini-260615） */
+  videoModel: string;
+  /** 视频分辨率（默认 480P） */
+  resolution: string;
+  /** 本流程已生成的分镜数 */
+  shotCount: number;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}

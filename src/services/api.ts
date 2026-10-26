@@ -1,0 +1,1028 @@
+/* v43 变更：ApiError 携带 code/retryAfter；request 透传；新增 listScriptTasks */
+/* 映剧AI 后端 API 服务层：统一 token 管理 + 请求封装 + 错误处理 */
+import type {
+  AnomalyRecord,
+  Asset,
+  AssetImage,
+  AssetKind,
+  AssetReference,
+  BillingRule,
+  CallLog,
+  CatalogModel,
+  ChannelStatistics,
+  CreditTransaction,
+  Episode,
+  MemberLevel,
+  ModelChannel,
+  ModelProvider,
+  ModelTypeOption,
+  NarrationTaskDto,   // [v237] 口播视频生成任务
+  NarrationTaskBriefDto,   // [v239] 右侧任务栏的口播任务列表项
+  NarrationClassifyDto,   // [v240] 参考图分类任务（弹窗内轮询）
+  NodeModelConfig,
+  PendingAsset,
+  PersonRole,
+  Pipeline,
+  Project,
+  PromptTemplate,
+  RechargePackage,
+  RedeemRecord,
+  RedemptionCode,
+  RenderOutputItem,
+  Scene,
+  Shot,
+  ShotLens,
+  WorkflowStage,
+  Tenant,
+  TenantUser,
+  ThirdPartyLog,
+  TimelineClip,
+  User,
+  VideoHistoryItem,
+  VideoReverseTaskResp,
+  VisualStyle,
+  VoicePreset,          // [v236b] 系统音色库
+  VoicePresetSaveBody,  // [v236b]
+  WorkflowNodeId,
+} from '@/types';
+
+/* 本地联调（Java 后端 8080）用 VITE_API_BASE 覆盖；默认保持线上 /functions/v1/yingju-api 前缀 */
+const ENV_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '';
+const BASE = (import.meta.env.VITE_API_BASE as string | undefined)
+  ?? (ENV_SUPABASE_URL ? `${ENV_SUPABASE_URL}/functions/v1/yingju-api` : 'http://localhost:8080');
+/* [v247] AI 助手的 SSE 端点不能用 request()（它 await res.json()，会把流读成一坨），
+   需要自己 fetch + ReadableStream 读；这里只把 base 暴露出去，避免第二处重复推导。 */
+export const API_BASE = BASE;
+const TOKEN_KEY = 'yingju_token';
+
+export class ApiError extends Error {
+  code?: string;
+  retryAfter?: number;
+  constructor(public status: number, message: string, code?: string, retryAfter?: number) {
+    super(message);
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+export const tokenStore = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (t: string) => localStorage.setItem(TOKEN_KEY, t),
+  clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+/* 检测当前请求链路中是否发生"真实登录失效"（后端 401 + AUTH_EXPIRED 业务码，
+   request() 内已同步清除了 token）。用于 AppContext 判定是否登出当前用户 */
+export const tokenExpiredByStore = () => tokenStore.get() == null;
+
+interface RequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+/* v44(任务1): 请求被取消（AbortController）的标记错误，调用方应静默忽略 */
+export const isAbortError = (e: unknown): boolean => e instanceof ApiError && e.code === 'ABORTED';
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const token = tokenStore.get();
+  /* multipart 上传（FormData）不设 Content-Type，交由浏览器自动带 boundary */
+  const isForm = init?.body instanceof FormData;
+  const headers: Record<string, string> = isForm ? {} : { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let res: Response;
+  try {
+    const { body, ...rest } = init ?? {};
+    res = await fetch(`${BASE}/${path}`, {
+      ...rest,
+      headers: { ...headers, ...(init?.headers as Record<string, string>) },
+      body: isForm ? (body as FormData) : body !== undefined ? JSON.stringify(body) : undefined,
+      signal: init?.signal,
+    });
+  } catch (e) {
+    /* v44(任务1): 切页面/组件卸载导致的取消，静默处理，不弹网络错误 */
+    if (init?.signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+      throw new ApiError(0, '请求已取消', 'ABORTED');
+    }
+    throw new ApiError(0, '网络异常：无法连接服务器，请检查网络后重试');
+  }
+  let data: Record<string, unknown> = {};
+  try { data = await res.json(); } catch { /* 空响应 */ }
+  if (!res.ok) {
+    /* 关键: 仅当后端明确返回业务码 AUTH_EXPIRED（token 真失效）才清除登录态。
+       裸 401/403/500/503 等一律保留 token，用户刷新或重试即可恢复，避免误登出 */
+    if (res.status === 401 && data.code === 'AUTH_EXPIRED') tokenStore.clear();
+    throw new ApiError(res.status, (data.error as string) || `请求失败（${res.status}）`, data.code as string | undefined, typeof data.retryAfter === 'number' ? data.retryAfter : undefined);
+  }
+  return data as T;
+}
+
+/* ========== 认证 ========== */
+export const api = {
+  sendSmsCode: (phone: string, scene?: 'register' | 'reset') =>
+    request<{ ok: boolean; phone: string; devCode?: string; expiresIn: number }>('auth/send-sms-code', { method: 'POST', body: { phone, scene } }),
+  registerByPhone: (phone: string, code: string, password: string) =>
+    request<{ token: string; user: User }>('auth/register-by-phone', { method: 'POST', body: { phone, code, password } }),
+  resetPasswordByPhone: (phone: string, code: string, newPassword: string) =>
+    request<{ ok: boolean }>('auth/reset-password-by-phone', { method: 'POST', body: { phone, code, newPassword } }),
+  loginByPhone: (phone: string, password: string) =>
+    request<{ token: string; user: User }>('auth/login-by-phone', { method: 'POST', body: { phone, password } }),
+  register: (username: string, password: string, nickname?: string) =>
+    request<{ token: string; user: User }>('auth/register', { method: 'POST', body: { username, password, nickname } }),
+
+  login: (username: string, password: string) =>
+    request<{ token: string; user: User }>('auth/login', { method: 'POST', body: { username, password } }),
+
+  logout: () => request<{ ok: boolean }>('auth/logout', { method: 'POST' }),
+
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('auth/change-password', { method: 'POST', body: { oldPassword, newPassword } }),
+
+  me: () => request<User>('me'),
+
+  myTenant: () => request<{ tenant: Tenant | null }>('my-tenant'),
+
+  providers: () => request<{ providers: ModelProvider[] }>('providers'),
+
+  /* ========== 项目 ========== */
+  projects: () => request<{ projects: Project[] }>('projects'),
+
+  createProject: (name: string, type: Project['type'], totalEpisodes?: number, aspectRatio?: string, videoResolution?: string, needScript?: boolean) =>
+    request<{ project: Project }>('projects', { method: 'POST', body: { name, type, totalEpisodes, aspectRatio, videoResolution, needScript } }),
+
+  project: (id: string) => request<{ project: Project }>(`projects/${id}`),
+
+  updateProject: (id: string, patch: Partial<Project>) =>
+    request<{ project: Project }>(`projects/${id}`, { method: 'PUT', body: patch }),
+
+  deleteProject: (id: string) => request<{ ok: boolean }>(`projects/${id}`, { method: 'DELETE' }),
+
+  /* ========== 集 / 幕 / 分镜（四级层级） ========== */
+  projectEpisodes: (projectId: string, opts?: { signal?: AbortSignal }) =>
+    request<{ episodes: Episode[] }>(`projects/${projectId}/episodes`, opts),
+
+  createEpisode: (projectId: string, body?: Partial<Pick<Episode, 'title' | 'logline' | 'coreConflict' | 'positioning'>>) =>
+    request<{ episode: Episode }>(`projects/${projectId}/episodes`, { method: 'POST', body }),
+
+  updateEpisode: (epId: string, patch: Partial<Pick<Episode, 'episodeNo' | 'title' | 'logline' | 'coreConflict' | 'positioning'>> & { reorderList?: string[] }) =>
+    request<{ episode?: Episode; episodes?: Episode[] }>(`episodes/${epId}`, { method: 'PUT', body: patch }),
+
+  deleteEpisode: (epId: string) =>
+    request<{ ok: boolean }>(`episodes/${epId}`, { method: 'DELETE' }),
+
+  createScene: (body: Partial<Scene> & { episodeId: string }) =>
+    request<{ scene: Scene }>('scenes', { method: 'POST', body }),
+
+  updateScene: (sceneId: string, patch: Partial<Scene>) =>
+    request<{ scene: Scene }>(`scenes/${sceneId}`, { method: 'PUT', body: patch }),
+
+  deleteScene: (sceneId: string) =>
+    request<{ ok: boolean }>(`scenes/${sceneId}`, { method: 'DELETE' }),
+
+  projectShots: (projectId: string, opts?: { signal?: AbortSignal }) =>
+    request<{ shots: Shot[] }>(`shots?project_id=${projectId}`, opts),
+
+  createShot: (body: Partial<Shot> & { projectId: string; sceneId?: string }) =>
+    request<{ shot: Shot }>('shots', { method: 'POST', body }),
+  /* v41(任务3): 分镜生成弹窗参数化
+     [v139] 时长三层：targetDuration=剧集总时长；shotAvg/shotMax=每个分镜；lensAvg/lensMax=每个镜头 */
+  generateShots: (projectId: string, opts?: {
+    episodeId?: string;
+    targetDuration?: number;
+    dialogueSpeed?: number;
+    shotAvgDuration?: number;
+    shotMaxDuration?: number;
+    lensAvgDuration?: number;
+    lensMaxDuration?: number;
+    shotCountLimit?: number;
+    customShotCount?: number;
+    model?: string;
+    prompt?: string;
+    taskId?: string;
+  }) =>
+    request<{ success: boolean; credits: number; tokens: number; balance: number; count: number; episodeId?: string; simulated?: boolean; warning?: string; shots: Shot[] }>('shots/generate', { method: 'POST', body: { projectId, ...opts } }),
+
+  updateShot: (shotId: string, patch: Partial<Shot>) =>
+    request<{ shot: Shot }>(`shots/${shotId}`, { method: 'PUT', body: patch }),
+
+  deleteShot: (shotId: string) =>
+    request<{ ok: boolean }>(`shots/${shotId}`, { method: 'DELETE' }),
+
+  generateScript: (projectId: string, opts?: { theme?: string; genre?: string; totalEpisodes?: number; model?: string; continuation?: boolean; autoAsset?: boolean; assetModel?: string }) =>
+    request<{ success: boolean; credits: number; tokens: number; balance: number; totalEpisodes: number; actualEpisodes: number; episodes: Episode[]; autoAssetStarted?: boolean; autoAssetWarning?: string }>('script/generate', { method: 'POST', body: { projectId, ...opts } }),
+  /* v45(任务2): 批量生成单批（分批续写，便于前端实时进度）
+     v52: 支持 autoAsset（是否自动生成资产）+ assetModel（自动资产生成的图像模型）
+     [v182][bugfix] 新增 taskId 透传：后端 ScriptGenService.generate() 是「有 taskId 才接管
+       script_tasks 状态回写」。此前前端只调 PATCH 收尾，一旦生成请求中断（长响应被截断/
+       tab 失焦），收尾永远不执行 → 任务卡死 running、updated_at 冻住（用户实测「剧本生成
+       完了任务没结束」）。带上 taskId 后，后端在写库成功那一刻自己把状态改 done，
+       不再依赖前端这次 HTTP 往返是否活着。 */
+  generateScriptBatch: (projectId: string, opts: { model?: string; continuation: boolean; count: number; autoAsset?: boolean; assetModel?: string; taskId?: string }) =>
+    request<{ success: boolean; totalEpisodes: number; actualEpisodes: number; episodes: Episode[]; autoAssetStarted?: boolean; autoAssetWarning?: string; running?: boolean; taskId?: string }>('script/generate', { method: 'POST', body: { projectId, model: opts.model, continuation: opts.continuation, totalEpisodes: opts.count, autoAsset: opts.autoAsset, assetModel: opts.assetModel, taskId: opts.taskId } }),
+  /* v37(任务1): 批量重排幕顺序（替代前端串行 N 次 updateScene） */
+  reorderScenes: (episodeId: string, sceneIds: string[]) =>
+    request<{ scenes: Scene[] }>('scenes/reorder', { method: 'POST', body: { episodeId, sceneIds } }),
+  /* [v173-需求5] 剧集重写：真实 LLM 重写指定集并落库。
+     此前前端调 callModel('script') 只走了通用扣费端点，后端无重写逻辑 → 只扣钱、内容不变。 */
+  rewriteEpisode: (projectId: string, episodeId: string, opts?: { model?: string }) =>
+    request<{ success: boolean; credits: number; balance: number; episodeId: string; episodeNo: number; sceneCount: number; simulated: boolean; warning?: string }>('script/episodes/rewrite', { method: 'POST', body: { projectId, episodeId, model: opts?.model } }),
+  /* v32: 剧本导入（multipart 上传 .docx/.md/.txt，后端解析入库）
+     [v255] autoAssets 可选：只有显式传 true/false 才带 auto_assets 字段。
+     不传时后端 defaultValue=true —— 剧本页行为与历史完全一致（零回归）。
+     助手侧按用户在确认卡上的勾选显式传值，避免「勾不勾都生图」。 */
+  importScript: (projectId: string, file: File, autoAssets?: boolean) => {
+    const fd = new FormData();
+    fd.append('project_id', projectId);
+    if (typeof autoAssets === 'boolean') fd.append('auto_assets', String(autoAssets));
+    fd.append('file', file);
+    return request<{ success: boolean; totalEpisodes: number; totalScenes: number; episodes: Episode[]; autoAssetStarted?: boolean; autoAssetWarning?: string; errors?: { line: number; reason: string }[] }>('script/import', { method: 'POST', body: fd, headers: {} });
+  },
+  /* [B6] 视频拆解（外链/上传 → 预览 → 确认落库） */
+  videoReverseUpload: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ ok: boolean; uploadToken: string; fileName: string; sizeBytes: number; message?: string }>('video-reverse/upload', { method: 'POST', body: fd, headers: {} });
+  },
+  /* [v164] preview 补 taskId：**由前端预生成**并随请求提交。
+     为什么要前端定 id：拆解任务现在落 script_tasks 并出现在右侧任务中心，前端要能在
+     HTTP 返回前就本地乐观插入一条任务卡（用户要求「毫秒级出现」）；id 由后端生成的话
+     前端无法预知 key，只能等轮询回来才显示。
+     [v164] 响应补 projectId：任务卡点击要跳到「剧本编辑页」，此处是唯一能拿到目标项目的时机。 */
+  /* [v165-优化点2] preview 补落库参数（styleId / projectType / aspectRatio / totalEpisodes /
+     autoLastStage / autoVideoModel / autoResolution）：
+     用户原话「视频拆解完成之后，不需要再弹那个视频拆解的框再让用户确认」——
+     发起时填的这些内容就是最终口径，后端拆解跑完**自动落库**，不再回调 commit 要求二次确认。
+     （commit 接口保留，作为自动落库失败时的降级重试入口。） */
+  videoReversePreview: (payload: { source: 'link' | 'upload'; link?: string; uploadToken?: string; projectId?: string; projectName?: string; taskId?: string; projectType?: string; aspectRatio?: string; totalEpisodes?: number; styleId?: string; autoLastStage?: string; autoVideoModel?: string; autoResolution?: string }) =>
+    request<{ ok: boolean; taskId: string; message?: string; projectId?: string }>('video-reverse/preview', { method: 'POST', body: payload }),
+  videoReverseTask: (taskId: string) =>
+    request<VideoReverseTaskResp>(`video-reverse/task/${encodeURIComponent(taskId)}`),
+  /* [v169] 拆解失败重试：**复用同一条任务**（taskId 不变）重新拆解。
+     用户原话「还有就是视频拆解失败的时候，右侧的任务希望有个按钮可以重试」，
+     关键诉求是**不用重新粘贴链接**（链接丢了就找不回来）。
+     来源参数必须由前端回传：script_tasks 表没有来源列，后端内存态（tasks/uploads）
+     进程重启即丢 → 只有前端 localStorage 持久化的那份可用（见 videoReverseRetryParams）。 */
+  videoReverseRetry: (taskId: string, payload: { source: 'link' | 'upload'; link?: string; uploadToken?: string; projectId?: string; projectName?: string; projectType?: string; aspectRatio?: string; totalEpisodes?: number; styleId?: string; autoLastStage?: string; autoVideoModel?: string; autoResolution?: string }) =>
+    request<{ ok: boolean; taskId: string; message?: string; projectId?: string }>(`video-reverse/retry/${encodeURIComponent(taskId)}`, { method: 'POST', body: payload }),
+  /* [v162] commit 补 projectType/aspectRatio/totalEpisodes：
+     用户优化点1/12「导入视频下面填写项目的时候，要有新建项目的那些信息」（题材 + 画面比例 + 集数）。
+     [v163-需求4] 再补 autoLastStage/autoVideoModel/autoResolution：
+     落库后自动起一键生成流水线，只跑到 autoLastStage 为止（起点由后端固定为 asset）。 */
+  videoReverseCommit: (payload: { taskId: string; projectId?: string; projectName?: string; projectType?: string; aspectRatio?: string; totalEpisodes?: number; autoLastStage?: string; autoVideoModel?: string; autoResolution?: string }) =>
+    request<{ ok: boolean; projectId: string; episodes: number; scenes: number; shots: number; assets: number; message?: string; episodeId?: string | null; pipelineId?: string | null }>('video-reverse/commit', { method: 'POST', body: payload }),
+
+  /* ==================== [v237] 口播视频生成 ====================
+     与视频拆解的区别：这条链路**没有项目上下文**（用户先出提示词、之后才填项目名），
+     所以上传/裁剪/时间轴都不能走带 project_id 的老接口（会 400「缺少 project_id」），
+     后端另给了一组只校验登录态的 /narration/* 平行端点。 */
+  /* [v242] refKinds 的 age：人物专用年龄段（后端据此建「年龄段」节点） */
+  narrationPrompt: (payload: { sourceKind: 'upload' | 'link'; sourceUrl: string; refImages: string[]; segmentSeconds: 15 | 30; refKinds?: { index: number; kind: string; name: string; age?: string }[] }) =>
+    request<{ taskId: string }>('narration/prompt', { method: 'POST', body: payload }),
+  /* 轮询任务：done 时带 resultPrompt（含「片段1：」…）+ fragmentCount */
+  narrationTask: (taskId: string) =>
+    request<NarrationTaskDto>(`narration/task/${encodeURIComponent(taskId)}`),
+  /* [v239] 右侧任务栏列表（最近 30 条，轻量：不含 resultPrompt 全文）。
+     用户要求「点击生成提示词之后，右侧任务栏立马出现任务」——
+     光靠前端乐观插入不行：任务中心每轮轮询重建整份列表，本地条目会被冲掉。 */
+  narrationTasks: () =>
+    request<{ tasks: NarrationTaskBriefDto[] }>('narration/tasks'),
+  /* [v239] 取消 / 重试（任务卡上的两个按钮）。取消不退款（本功能不计费）；
+     重试复用同一行 + 同一份素材，前端不用回传任何来源参数。 */
+  narrationCancel: (taskId: string) =>
+    request<{ stopped: boolean }>(`narration/task/${encodeURIComponent(taskId)}/cancel`, { method: 'POST', body: {} }),
+  narrationRetry: (taskId: string) =>
+    request<{ taskId: string }>(`narration/task/${encodeURIComponent(taskId)}/retry`, { method: 'POST', body: {} }),
+  /* 下一步：按「片段N」落成 项目 + 1 集 + 1 幕 + N 分镜。
+     needScript 显式传 false（用户要求默认「不需要剧本」）—— 与新建项目弹窗的默认值相反，
+     不靠后端 null 兜底，避免两边口径漂移。 */
+  narrationCommit: (payload: { taskId: string; projectName: string; totalEpisodes: number; styleId: string; aspectRatio: string; videoResolution: string; needScript: boolean }) =>
+    request<{ projectId: string; shotCount: number; fragmentCount: number }>('narration/commit', { method: 'POST', body: payload }),
+  /* [v240] 参考图分类（弹窗内「下一步」触发，不关窗）：先把图交模型分类，用户确认后才生成提示词 */
+  narrationClassify: (payload: { refImages: string[]; thumbImages: string[] }) =>
+    request<{ taskId: string }>('narration/classify', { method: 'POST', body: payload }),
+  narrationClassifyTask: (taskId: string) =>
+    request<NarrationClassifyDto>(`narration/classify/${encodeURIComponent(taskId)}`),
+  /* [v240] 上传返回原图 + 缩略图（分类用缩略图省 token，生成提示词仍用原图） */
+  narrationUploadImage: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ url: string; thumbUrl: string }>('narration/upload-image', { method: 'POST', body: fd, headers: {} });
+  },
+  narrationUploadVideo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ url: string }>('narration/upload-video', { method: 'POST', body: fd, headers: {} });
+  },
+  /* [v245] 分享链接解析：后端 解析→下载→转存 后返回可播放 URL。
+     耗时不可控（冷启动解析抖音页 ≈40s），调用方必须给「解析中」态并禁止重复提交。 */
+  narrationResolveLink: (url: string) =>
+    request<{ url: string; title: string; author: string; durationMs: number }>('narration/resolve-link', {
+      method: 'POST', body: { url },
+    }),
+  narrationTimeline: (url: string, count = 12) =>
+    request<{ duration: number; count: number; spriteUrl: string }>('narration/video-timeline', {
+      method: 'POST', body: { url, count },
+    }),
+  narrationTrim: (url: string, start: number, end: number) =>
+    request<{ url: string; duration: number }>('narration/trim-video', {
+      method: 'POST', body: { url, start, end },
+    }),
+  /* v32: 下载剧本导入模板（.docx 二进制） */
+  downloadScriptTemplate: async (): Promise<void> => {
+    const token = tokenStore.get();
+    const res = await fetch(`${BASE}/script/template`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new ApiError(res.status, '模板下载失败，请稍后重试');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '映剧AI剧本导入模板.docx';
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  listAssets: (scope: 'my' | 'public' | 'all', kind?: AssetKind, projectId?: string, roleId?: string) =>
+    request<{ assets: Asset[] }>(`assets?scope=${scope}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}${roleId ? `&role_id=${encodeURIComponent(roleId)}` : ''}`),
+  /* [v153b] 项目内「资产图 url → 名称/类型」轻量索引：视频制作面板回显参考图时精确分组用 */
+  refAssetIndex: (projectId?: string) =>
+    request<{ items: { url: string; assetId: string; name: string; kind: string }[] }>(
+      `assets/ref-index${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  /* [v219] 人物造型三级树（角色 → 年龄段 → 造型，每个造型只带已批准的那张图）：
+     视频制作「添加人物造型」全屏选择器用，替代原来只能选根角色封面一张的平铺列表 */
+  personTree: (projectId?: string) =>
+    request<{ roles: PersonRole[] }>(
+      `assets/person-tree${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  createAsset: (a: { kind: AssetKind; name: string; description?: string; imageUrl?: string; tags?: string[]; visibility: 'private' | 'public'; projectId?: string; model?: string; roleId?: string; ageCode?: string; ageName?: string }) =>
+    request<{ asset: Asset } & { generated?: boolean; simulated?: boolean; warning?: string }>('assets', { method: 'POST', body: a }),
+  /* [v73] 资产图片历史（一个资产多张生成图） */
+  listAssetImages: (assetId: string) =>
+    request<{ images: AssetImage[] }>(`assets/${assetId}/images`),
+  /* [v76r] 角色树内「已批准」的图片（= 各年龄段主造型）：卡片「全屏查看」用 */
+  listApprovedImagesTree: (assetId: string) =>
+    request<{ images: AssetImage[] }>(`assets/${assetId}/approved-images`),
+  /* [v76s] 资产树内全部图片（含子级年龄/造型）：工作台左侧「生成记录」用 */
+  listImagesTree: (assetId: string) =>
+    request<{ images: AssetImage[] }>(`assets/${assetId}/images-tree`),
+  /* [v227] 资产组合「任务提交」：把选中资产图拼成一张新图，落成该资产的一条图片历史。
+     纯拼接（不调模型、不扣积分）。 */
+  composeAssetImages: (assetId: string, body: { assetIds?: string[]; imageUrls?: string[] }) =>
+    request<{ ok: boolean; image: AssetImage; count: number; message: string }>(
+      `assets/${assetId}/compose`, { method: 'POST', body }),
+
+  /* [v228] 造型反推：把选中的造型图喂给图像模型，反推出 服饰/发型/鞋子 三张**透明底单品图**并写回
+     本资产的参考图配置。三类并行，约 25~45s；每个类目扣一次单张出图积分（失败类目后端已退款）。
+     categories 不传 = 三类全做；model 不传 = 用后台默认图像模型。 */
+  /* [v230] 造型反推改为**异步任务**：接口毫秒级返回 taskId + 子任务清单（服饰/发型/鞋子），
+     三类在后台**并行**出图，进度与结果看任务中心（listAssetGenerationTasks 的 children）。
+     返回结构由原来的「同步 items 结果」改为「任务回执」——两套并存必然走岔，故整体替换。 */
+  /* [v232] 源二选一：`sourceLookId`=资产库里的造型；`sourceImageUrl`=用户刚上传的一张图
+     （前端先 uploadAssetRefImage 拿到 URL）。两个都给时后端以上传图为准。 */
+  reverseLook: (assetId: string, body: { sourceLookId?: string; sourceImageUrl?: string; model?: string; categories?: string[] }) =>
+    request<{
+      ok: boolean;
+      message: string;
+      taskId: string;
+      total: number;
+      costPerImage: number;
+      balance: number;
+      children: { kind: string; name: string }[];
+    }>(`assets/${assetId}/reverse-look`, { method: 'POST', body }),
+
+  /* ---------------- [v77] 视觉风格 ---------------- */
+  /** 列表：scope=system 系统预设 | user 我的风格 */
+  listVisualStyles: (scope: 'system' | 'user') =>
+    request<{ styles: VisualStyle[] }>(`visual-styles?scope=${scope}`),
+  /** 新建我的风格（name 必填，definition/imageUrl 可选） */
+  createVisualStyle: (body: { name: string; definition?: string; imageUrl?: string }) =>
+    request<VisualStyle>('visual-styles', { method: 'POST', body }),
+  deleteVisualStyle: (id: string) =>
+    request<{ ok: boolean; affected: number }>(`visual-styles/${id}`, { method: 'DELETE' }),
+  /** 某项目（不传 = 个人资产库）当前选中的风格 */
+  getVisualStyleSelection: (projectId?: string) =>
+    request<{ projectId: string; styleId: string; styleName: string; definition: string }>(
+      `visual-styles/selection${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
+    ),
+  /** 设置某项目选中的风格（styleId 传空 = 取消） */
+  setVisualStyleSelection: (body: { projectId?: string; styleId: string }) =>
+    request<{ projectId: string; styleId: string; styleName: string; definition: string }>('visual-styles/selection', {
+      method: 'PUT',
+      body,
+    }),
+  /* ---------------- [v78] admin 系统风格库 + 任务提示词模板 ---------------- */
+  /** 系统风格列表（scope=system 全部） */
+  adminListVisualStyles: () => request<{ styles: VisualStyle[] }>('admin/visual-styles'),
+  /** 新建系统风格 */
+  adminCreateVisualStyle: (body: { name: string; definition?: string; imageUrl?: string; sortNo?: number }) =>
+    request<VisualStyle>('admin/visual-styles', { method: 'POST', body }),
+  /** 更新系统风格 */
+  adminUpdateVisualStyle: (id: string, body: { name: string; definition?: string; imageUrl?: string; sortNo?: number }) =>
+    request<VisualStyle>(`admin/visual-styles/${id}`, { method: 'PUT', body }),
+  /** 删除系统风格 */
+  adminDeleteVisualStyle: (id: string) =>
+    request<{ ok: boolean; affected: number }>(`admin/visual-styles/${id}`, { method: 'DELETE' }),
+  /** AI 生成系统风格封面图（model_code 可选），成功回填 image_url */
+  adminGenerateStyleImage: (id: string, modelCode?: string) =>
+    request<{ ok: boolean; imageUrl: string; reason?: string }>(`admin/visual-styles/${id}/generate-image`, {
+      method: 'POST',
+      body: { model_code: modelCode },
+    }),
+  /** admin 上传图片（无项目归属校验，风格封面等用） */
+  adminUploadImage: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ url: string }>('admin/upload-image', { method: 'POST', body: fd });
+  },
+  /* ===== [v236c] 系统音色库 =====
+     一个音色 = 名字 + 参考音频。用户端只读 presets()（只回启用且有音频的）；
+     admin 侧是全量增删改。唯一的消费端是资产管理里「年龄段 → 音色」弹窗，
+     选中后调 applyAssetVoicePreset 把音频挂到该年龄段资产上。 */
+  voicePresets: () => request<{ items: VoicePreset[] }>('voices/presets'),
+  /** 把系统音色的音频套到某个年龄段资产上（后端写 assets.voice_url 并启用） */
+  applyAssetVoicePreset: (assetId: string, presetId: string) =>
+    request<Asset>(`assets/${assetId}/voice-preset`, { method: 'POST', body: { presetId } }),
+  adminListVoicePresets: () => request<{ items: VoicePreset[] }>('admin/voice-presets'),
+  adminCreateVoicePreset: (body: VoicePresetSaveBody) =>
+    request<VoicePreset>('admin/voice-presets', { method: 'POST', body }),
+  adminUpdateVoicePreset: (id: string, body: VoicePresetSaveBody) =>
+    request<VoicePreset>(`admin/voice-presets/${id}`, { method: 'PUT', body }),
+  adminDeleteVoicePreset: (id: string) =>
+    request<{ ok: boolean; affected: number }>(`admin/voice-presets/${id}`, { method: 'DELETE' }),
+  /** admin 上传音色参考音频（mp3/wav/m4a/aac/ogg，≤20MB，≥2 秒，超 5 秒自动截断） */
+  adminUploadAudio: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ url: string }>('admin/upload-audio', { method: 'POST', body: fd });
+  },
+  /** 提示词模板列表（node 可选过滤） */
+  adminListPromptTemplates: (node?: string, purpose?: string) =>
+    request<{ items: PromptTemplate[] }>(`admin/prompt-templates${node ? `?node=${encodeURIComponent(node)}` : ''}${purpose ? `${node ? '&' : '?'}purpose=${encodeURIComponent(purpose)}` : ''}`),
+  /** 新建提示词模板 */
+  adminCreatePromptTemplate: (body: { node: string; purpose?: string; name: string; template: string; enabled?: number; sortNo?: number }) =>
+    request<PromptTemplate>('admin/prompt-templates', { method: 'POST', body }),
+  /** 更新提示词模板 */
+  adminUpdatePromptTemplate: (id: string, body: { node: string; purpose?: string; name: string; template: string; enabled?: number; sortNo?: number }) =>
+    request<PromptTemplate>(`admin/prompt-templates/${id}`, { method: 'PUT', body }),
+  /** 删除提示词模板 */
+  adminDeletePromptTemplate: (id: string) =>
+    request<{ ok: boolean; affected: number }>(`admin/prompt-templates/${id}`, { method: 'DELETE' }),
+  /* ---------------- [v184] 剧本生成五阶段工作流 ---------------- */
+  /* 阶段清单（含停用项）。提示词正文不在这里返回 —— 按 promptNode 去 adminListPromptTemplates 取，
+     保证同一份提示词只有一处真相（避免内联后两处对不上）。 */
+  adminListWorkflowStages: () =>
+    request<{ stages: WorkflowStage[] }>('admin/script-workflow/stages'),
+  /* 更新某阶段：只传要改的字段（null/undefined 的字段后端保持原值） */
+  adminUpdateWorkflowStage: (id: string, body: { stageName?: string; stageDesc?: string; sortNo?: number; enabled?: number; modelCode?: string; perEpisode?: number }) =>
+    request<WorkflowStage>(`admin/script-workflow/stages/${id}`, { method: 'PUT', body }),
+  /* [v73] 对某张资产图片批准/拒绝（批准会同时设为资产封面） */
+  reviewAssetImage: (assetId: string, imageId: string, status: 'approved' | 'rejected') =>
+    request<AssetImage>(`assets/${assetId}/images/${imageId}/review`, { method: 'POST', body: { status } }),
+  /* [v162] 资产「一键审核」：一次批准/拒绝多个资产的草稿图。
+     items 传 [{assetId, imageId?}]，imageId 省略时后端自动挑该资产当前应审的那张图
+     （优先已定稿 → 候选 → 草稿），适合「资产一键生成完，批量过一遍」的场景。 */
+  reviewAssetsBatch: (items: { assetId: string; imageId?: string }[], status: 'approved' | 'rejected') =>
+    request<{ ok: boolean; total: number; done: number; skipped: number; failed: string[] }>('assets/review-batch', { method: 'POST', body: { items, status } }),
+  /* [v73b] 上传图片替换资产主图（新增一条 upload 历史，资产回落草稿）
+     注意：后端返回的是裸 AssetDto（不是 {asset} 包装），别按包装解包 */
+  uploadAssetImage: (assetId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<Asset>(`assets/${assetId}/image`, { method: 'POST', body: fd });
+  },
+  /* [v217] 年龄段音色：上传参考音频（后端校验 ≥2 秒、超 5 秒自动截断）/ 删除音色
+     返回裸 AssetDto（与 uploadAssetImage 一致，别按 {asset} 解包） */
+  uploadAssetVoice: (assetId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<Asset>(`assets/${assetId}/voice`, { method: 'POST', body: fd });
+  },
+  clearAssetVoice: (assetId: string) =>
+    request<Asset>(`assets/${assetId}/voice`, { method: 'DELETE' }),
+  /* [v73m] 把某张图设为资产封面（「候选」按钮） */
+  setAssetImageCover: (assetId: string, imageId: string) =>
+    request<Asset>(`assets/${assetId}/images/${imageId}/set-cover`, { method: 'POST' }),
+  /* [v73m] 删除某张图片记录（「拒绝」= 直接删除），返回剩余图片列表 */
+  deleteAssetImage: (assetId: string, imageId: string) =>
+    request<{ images: AssetImage[] }>(`assets/${assetId}/images/${imageId}`, { method: 'DELETE' }),
+  /* [v127] 后端 PUT/PATCH /assets/{id} 返回的是裸 AssetDto（不是 {asset} 包装），
+     调用方按裸 Asset 接收；别照 applyPublicAsset/cancelPublicAsset 的注释那样再解包一次。
+     补丁里 projectId 传空串 = 取消归属（落 NULL → 全局我的素材）。 */
+  updateAsset: (id: string, patch: Partial<Asset>) =>
+    request<Asset>(`assets/${id}`, { method: 'PUT', body: patch }),
+  /* [资产库增强] 单资产重生成（弹窗选模型/比例/可编辑描述）
+     [v73d] 支持 imageUrls 参考图（人物 / 服饰 / 发型 / 鞋子等）
+     [v74] 支持 resolution 图片分辨率（1K/2K/4K，默认 1K） */
+  regenerateAsset: (id: string, opts?: { model?: string; description?: string; aspectRatio?: string; imageUrls?: string[]; resolution?: string }) =>
+    request<{ asset: Asset; simulated?: boolean; warning?: string }>(`assets/${id}/regenerate`, { method: 'POST', body: { ...opts } }),
+  /* [v73d] 上传参考图（不改主图，只返回地址，供生图时作为参考） */
+  uploadAssetRefImage: (assetId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ url: string }>(`assets/${assetId}/reference-image`, { method: 'POST', body: fd });
+  },
+  /* [v68] 资产描述（AI 提示词）LLM 扩写 */
+  expandAssetDescription: (id: string, model?: string) =>
+    request<{ ok: boolean; expandedPrompt: string; credits: number; tokens: number; balance: number; providerName: string; simulated?: boolean; warning?: string }>(`assets/${id}/expand-description`, { method: 'POST', body: { model } }),
+  /* [v69] AI 通读剧本生成角色描述（可选 chat 模型）
+     [v187] 口径变更：后端生成成功后**立即落库**到 script.content.characterDescriptions，
+     前端不再需要「生成完还要手动点保存」；返回结构不变。 */
+  expandCharacterDescription: (projectId: string, req: { character: string; model?: string }) =>
+    request<{ ok: boolean; character: string; description: string; credits: number; tokens: number; balance: number; providerName: string; simulated?: boolean; warning?: string }>(
+      `script/characters/expand?project_id=${encodeURIComponent(projectId)}`,
+      { method: 'POST', body: req }),
+  /* [v187] 一键生成全部角色描述（异步任务：返回父任务 id，任务中心折叠出 N 个角色子任务）
+     - 后端并行执行（并发 4）、每个角色一完成就落库 → 中途刷新不会丢
+     - 前端按返回的 taskId 轮询父任务进度，并实时刷新项目以显示已落库的描述 */
+  expandAllCharacterDescriptions: (projectId: string, req: { model?: string }) =>
+    request<{ ok: boolean; taskId: string; total: number; modelName: string; message?: string | null }>(
+      `script/characters/expand-all?project_id=${encodeURIComponent(projectId)}`,
+      { method: 'POST', body: req }),
+  deleteAsset: (id: string) => request<{ ok: boolean }>(`assets/${id}`, { method: 'DELETE' }),
+  /* [v73o] 后端 apply-public/cancel-public 直接返回 AssetDto（非 {asset: Asset} 包装体），前端按裸 Asset 接收 */
+  applyPublicAsset: (id: string) => request<Asset>(`assets/${id}/apply-public`, { method: 'POST' }),
+  cancelPublicAsset: (id: string) => request<Asset>(`assets/${id}/cancel-public`, { method: 'POST' }),
+  /* 当前用户可用模型（管理员配置下发，只读） */
+  availableModels: (modelType?: string, providerId?: string) => {
+    const params = new URLSearchParams();
+    if (modelType) params.set('model_type', modelType);
+    if (providerId) params.set('provider_id', providerId);
+    const qs = params.toString();
+    return request<{ models: CatalogModel[] }>(`models/available${qs ? `?${qs}` : ''}`);
+  },
+  /* v32: 资产批量自动生成（character/location/prop 三类，异步任务+轮询）
+     [v162e-5] 返回加 createdAt/children：前端拿到后**立刻乐观插入任务树**（毫秒级出现），
+     不必等下一次轮询（原先要等一个 HTTP 往返，体感几秒） */
+  generateAssetsBatch: (projectId: string, opts?: { assetTypes?: string; model?: string; candidates?: { kind: string; name: string; desc: string }[] }) =>
+    request<{
+      success: boolean; taskId: string; total: number; warning?: string;
+      createdAt?: string; children?: { kind: string; name: string }[];
+    }>('assets/generate-batch', { method: 'POST', body: { projectId, ...opts } }),
+  /* [v118] 资产抽取：从剧本提取 人物/场地/道具 只建记录（不生成图片、不扣积分、同步返回） */
+  extractAssetsBatch: (projectId: string, candidates: { kind: string; name: string; desc: string }[]) =>
+    request<{ success: boolean; count: number; skipped: number; created: string[]; duplicates: string[] }>('assets/extract-batch', { method: 'POST', body: { projectId, candidates } }),
+  getAssetsBatchTask: (taskId: string) =>
+    request<{ task: { id: string; status: string; total: number; done: number; failed: number; assets: { id: string; kind: string; name: string; status: string; imageUrl: string; error: string }[]; error: string; credits: number; balance: number } }>(`assets/generation-task/${taskId}`),
+  /* v38(任务2): 项目可生成资产候选清单 + 资产生成任务列表 */
+  getAssetCandidates: (projectId: string, types?: string) =>
+    request<{ candidates: { kind: string; name: string; desc: string; existing: boolean }[] }>(`assets/auto-candidates?project_id=${encodeURIComponent(projectId)}${types ? `&types=${encodeURIComponent(types)}` : ''}`),
+  listAssetGenerationTasks: (projectId?: string) =>
+    request<{ tasks: { id: string; projectId: string; status: string; total: number; done: number; failed: number; credits: number; modelCode: string; modelName: string; assetTypes: string; error: string; createdAt: string; updatedAt: string;
+      /* [v162e-5] 树形展开：projectName 显示「哪个项目」；children 是每张图明细（一次带全，展开零延迟） */
+      projectName?: string; children?: { id: string; kind: string; name: string; status: string; error: string }[] }[] }>(`assets/generation-tasks${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  /* [v162] 重试失败的资产生成任务：只把失败项重置为 pending 重跑，
+     已成功的图不重复生成、不重复扣费（用户反馈「失败后只能整批重来，白花积分」） */
+  retryAssetGenerationTask: (taskId: string) =>
+    request<{ ok: boolean; task: { id: string; status: string; done: number; failed: number; total: number } }>(`assets/generation-tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST' }),
+  /* [v162e-6] 重试**单个**失败子项（任务树里每张图右侧的「重试」）。
+     用户原话「批量生成任务的一些子任务失败了，然后我要针对这个任务的子任务进行重试」——
+     任务级重试只在整任务 failed 时才有入口，别的图还在跑时用不了；子项级随时可用。
+     语义同任务级：只补跑这一张，已成功的不重复扣费。 */
+  retryAssetGenerationItem: (taskId: string, itemId: string) =>
+    request<{ ok: boolean; task: { id: string; status: string; done: number; failed: number; total: number } }>(
+      `assets/generation-tasks/${encodeURIComponent(taskId)}/items/${encodeURIComponent(itemId)}/retry`, { method: 'POST' }),
+  /* v40(任务2): 全局任务侧边栏——视频生成任务列表；status=all 返回全部历史（含 done/failed）
+     [v58c] 加 startedAt：视频任务真实开始时间（video_started_at），旧数据为空串
+     [v162] 加 episodeId/episodeNo/sceneId/sceneNo/lensCount：任务颗粒度细化到
+            「E01·SC02·SB03（3 个镜头）」，并支持点击跳转到该分镜的制作页 */
+  listVideoTasks: (status?: string) =>
+    request<{ tasks: { id: string; projectId: string; shotNo: number; title: string; status: string; progress: number; model: string; updatedAt: string; videoUrl?: string; error?: string; createdAt?: string; startedAt?: string; episodeId?: string | null; episodeNo?: number | null; sceneId?: string | null; sceneNo?: number | null; lensCount?: number | null }[] }>(
+      `video-tasks${status ? `?status=${encodeURIComponent(status)}` : ''}`, { method: 'GET' }),
+  /* v43(任务4): 近期剧本生成调用日志，供全局任务侧边栏聚合 script 类型
+     [v58c] 加 taskLabel：任务标题（剧本生成/分镜生成），不再用 modelName 充当标题
+     [V9] 加 parentId：子任务（分镜镜头生成）指向父任务（分镜生成），任务中心据此折叠展示 */
+  listScriptTasks: () =>
+    request<{ tasks: { id: string; status: string; modelName: string; taskLabel?: string; parentId?: string | null; pipelineId?: string | null; projectId: string | null; total: number; done: number; currentStep: string; error: string; updatedAt: string; createdAt: string; failedEpisodes?: number[] | null }[] }>('script-tasks', { method: 'GET' }),
+  /* v46(任务3): 剧本生成任务创建/更新进度（[v58c] 新增 taskLabel 区分 剧本生成/分镜生成）
+     [V9] 新增 parentId：把任务登记为某父任务的子任务（分镜生成 → 其镜头生成）
+     [V10] 新增 pipelineId：把任务归入某个一键生成流程 */
+  createScriptTask: (projectId: string, total: number, modelName?: string, taskLabel?: string, parentId?: string, pipelineId?: string) =>
+    request<{ task: { id: string } }>('script-tasks', { method: 'POST', body: { projectId, total, modelName: modelName ?? '', taskLabel: taskLabel ?? '剧本生成', parentId: parentId ?? null, pipelineId: pipelineId ?? null } }),
+
+  /* ========== [V10] 一键生成流程（分镜 → 镜头 → 资产 → 提示词 → 视频） ==========
+     后端后台异步执行（关页面也继续），支持暂停 / 恢复；各阶段在任务中心按流程折叠展示 */
+  createPipeline: (body: {
+    projectId: string;
+    episodeId?: string;
+    targetDuration?: number;
+    dialogueSpeed?: number;
+    shotAvgDuration?: number;
+    shotMaxDuration?: number;
+    lensAvgDuration?: number;
+    lensMaxDuration?: number;
+    shotCountLimit?: number;
+    customShotCount?: number;
+    model?: string;
+    prompt?: string;
+    videoModel?: string;
+    resolution?: string;
+    /** [V12-问题1] 起点阶段：从该阶段开始跑，之前的阶段全部跳过
+     *  （storyboard/lens/asset/prompt/video/compose；省略=从分镜生成开始）
+     *  [V13] 新增 compose=从「组装成片」开始（该集视频已生成好，只重新拼一次成片） */
+    startStage?: string;
+    /** [V11] 终点阶段：跑到该阶段结束就收尾（storyboard/lens/asset/prompt/video/compose；省略=全跑） */
+    lastStage?: string;
+    /** [V11-②] 视频跑完后是否自动组装成片（lastStage=compose 时后端必然组装） */
+    renderCompose?: boolean;
+    /** [V11-②] 组装成片是否混入配音音轨（默认 false=不混入） */
+    renderWithVoice?: boolean;
+  }) => request<Pipeline>('pipelines', { method: 'POST', body }),
+  listPipelines: (projectId?: string) =>
+    request<{ pipelines: Pipeline[] }>(`pipelines${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`, { method: 'GET' }),
+  /* [V12-问题1] 一键流程起点可用性：返回该集已有的 分镜数/有镜头的分镜数/有提示词的分镜数，
+     前端据此禁用「起点」下拉里前置条件不满足的选项（如没分镜就不能从「自动匹配资产」开始）。
+     [V13] 增加 videoCount（已有成片素材的分镜数）→ 决定能否选「从组装成片开始」。 */
+  pipelineReadiness: (projectId: string, episodeId?: string) =>
+    request<{ shotCount: number; lensCount: number; promptCount: number; videoCount: number; episodeId: string }>(
+      `pipelines/readiness?project_id=${encodeURIComponent(projectId)}${episodeId ? `&episode_id=${encodeURIComponent(episodeId)}` : ''}`,
+      { method: 'GET' }),
+  getPipeline: (id: string) => request<Pipeline>(`pipelines/${encodeURIComponent(id)}`, { method: 'GET' }),
+  pausePipeline: (id: string) => request<Pipeline>(`pipelines/${encodeURIComponent(id)}/pause`, { method: 'POST', body: {} }),
+  resumePipeline: (id: string) => request<Pipeline>(`pipelines/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} }),
+  /* [V12] 取消一键流程（终止不可恢复 + 退回未出片视频的预扣费） */
+  cancelPipeline: (id: string) => request<Pipeline>(`pipelines/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
+  updateScriptTask: (taskId: string, patch: { done?: number; currentStep?: string; status?: string; error?: string }) =>
+    request<{ ok: boolean }>(`script-tasks/${taskId}`, { method: 'PATCH', body: patch }),
+  /* v39: 取消进行中的资产生成任务（pending 明细不再执行） */
+  cancelAssetGenerationTask: (taskId: string) =>
+    request<{ ok: boolean; task: { id: string; status: string; done: number; failed: number; total: number } }>(`assets/generation-tasks/${taskId}/cancel`, { method: 'POST', body: {} }),
+  assetReferences: (id: string) =>
+    request<{ count: number; references: AssetReference[] }>(`assets/${id}/references`),
+  referenceAsset: (r: { assetId: string; projectId?: string; sceneId?: string; shotId?: string }) =>
+    request<{ ok: boolean; duplicated: boolean }>('assets/reference', { method: 'POST', body: r }),
+  /* v58: 图生视频「自动匹配资产」——后端按分镜内容（@引用 / 文本命中 / 类型权重）从资产库挑参考图 */
+  suggestShotAssets: (shotId: string, limit?: number) =>
+    request<{ assets: { id: string; kind: string; name: string; imageUrl: string; reason: string }[]; total: number }>(
+      `shots/${encodeURIComponent(shotId)}/suggest-assets${limit ? `?limit=${limit}` : ''}`),
+  /* [v151] imageSubMode：图生视频子模式 —— 'firstlast' = 首尾帧（后端据此把图按 first_frame/last_frame 下发，并强制 ratio=adaptive）；
+     缺省 = 首帧 / 参考生视频 */
+  generateShotVideo: (shotId: string, params: { aspectRatio?: string; resolution?: string; model?: string; prompt?: string; parameters?: Record<string, unknown>; imageUrl?: string; imageUrls?: string[]; imageSubMode?: string; frameFirstUrl?: string; frameLastUrl?: string }) =>
+    /* v46-BugFix: 后端 ShotVideoGenReq 为顶层扁平字段（aspectRatio/resolution/model/parameters/imageUrl/imageUrls），
+       之前误包 { params } 导致 model 恒为 null → 后端必抛"请选择视频模型"，改为扁平提交
+       [v152] frameFirstUrl/frameLastUrl = 参考生模式下首帧/尾帧取景框选中的图（后端据此合并进参考图并标注提示词） */
+    request<{ success: boolean; status?: string; taskId?: string; credits: number; balance: number; warning?: string; shot: Shot }>(`shots/${shotId}/generate-video`, { method: 'POST', body: { ...params } }),
+  /* v41(任务4): 图生视频参考图上传（→ Storage 永久 URL） */
+  uploadRefImage: (projectId: string, file: File) => {
+    const form = new FormData();
+    form.append('project_id', projectId);
+    form.append('file', file);
+    return request<{ url: string }>('upload-image', { method: 'POST', body: form });
+  },
+  /* [v221] 参考视频上传（mp4/mov ≤60MB，→ Storage 永久 URL）。
+     官方 Seedance 2.0 只认 mp4/mov，单段 [2,15]s、最多 3 段、总时长 ≤15s。 */
+  uploadRefVideo: (projectId: string, file: File) => {
+    const form = new FormData();
+    form.append('project_id', projectId);
+    form.append('file', file);
+    return request<{ url: string }>('upload-video', { method: 'POST', body: form });
+  },
+  /* [v222] 参考视频工作台：时间轴（总时长 + 抽帧雪碧图）与片段裁剪（服务端 ffmpeg） */
+  videoTimeline: (projectId: string, url: string, count = 12) =>
+    request<{ duration: number; count: number; spriteUrl: string }>('video-timeline', {
+      method: 'POST', body: { project_id: projectId, url, count },
+    }),
+  videoTrim: (projectId: string, url: string, start: number, end: number) =>
+    request<{ url: string; duration: number }>('video-trim', {
+      method: 'POST', body: { project_id: projectId, url, start, end },
+    }),
+  getShotVideoTask: (shotId: string) =>
+    request<{ shot: Shot; error?: string; status?: string; progress?: number; url?: string }>(`shots/${shotId}/video-task`, { method: 'GET' }),
+  /* v30: 取消/删除视频生成任务（取消进行中任务退款、清除已完成/失败视频重置 pending） */
+  cancelShotVideoTask: (shotId: string) =>
+    request<{ shot: Shot; refunded: number; balance: number }>(`shots/${shotId}/video-task/cancel`, { method: 'POST' }),
+  /* v27: 8api 异步视频任务状态查询（前端轮询用，5s 一次，上限 60 次） */
+  queryVideoStatus: (taskId: string) =>
+    request<{ taskId: string; status: 'queued' | 'processing' | 'completed' | 'failed'; progress: number; url?: string; error?: string; completedAt?: number }>(`videos/${encodeURIComponent(taskId)}`, { method: 'GET' }),
+  /* [V12] 取消进行中的「分镜生成 / 分镜镜头生成」任务（协作式取消：落取消意图，线程在边界自行退出） */
+  cancelScriptTask: (taskId: string) =>
+    request<{ ok: boolean; status: string; currentStep: string; stopped: boolean; refunded: number }>(`script-tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),
+  /* [v194] 重试失败的剧本生成任务：**只补跑失败的那几集**，已成功的集不重跑、不重复扣费。
+     复用原 taskId（卡片由 failed 翻回 running 继续轮询），不新建任务、不弹窗。
+     返回 mode 说明补跑口径：full = 该集连初稿一起重写；polish = 只重跑精修。 */
+  retryScriptTask: (taskId: string) =>
+    request<{ ok: boolean; taskId: string; episodes: number[]; mode: 'full' | 'polish'; estCost: number; balance: number }>(
+      `script-tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST' }),
+  /* v40(任务3): generateShotFirstFrame（剧照首帧）已删除，视频仅文生视频 */
+  regenerateShot: (shotId: string) =>
+    request<{ success: boolean; credits: number; tokens: number; balance?: number; error?: string; warning?: string; shot?: Shot }>(`shots/${shotId}/regenerate`, { method: 'POST' }),
+  /* [v65-问题1] LLM 提示词扩写：把分镜信息扩写成专业视频提示词，结果写回 promptVideo */
+  expandShotPrompt: (shotId: string, params?: { model?: string }) =>
+    request<{ ok: boolean; expandedPrompt: string; credits: number; tokens: number; balance: number; providerName?: string; simulated?: boolean; warning?: string }>(`shots/${shotId}/expand-prompt`, { method: 'POST', body: params ?? {} }),
+  /* [v130] 提示词优化：基于当前提示词 + 项目风格 + 参考图 + 优化方向，LLM 精炼 */
+  optimizeShotPrompt: (shotId: string, params: { direction: string; model?: string }) =>
+    request<{ ok: boolean; expandedPrompt: string; credits: number; tokens: number; balance: number; providerName?: string; simulated?: boolean; warning?: string }>(`shots/${shotId}/optimize-prompt`, { method: 'POST', body: params }),
+  /* [v236] 视频复刻：参考视频原声 → 带时间戳台词（火山 AI MediaKit ASR）。
+     后端会先 ffmpeg 分离音频再提交，返回的 text 已拼成「0.2-1.6s：台词」多行文本，直接写进提示词框。 */
+  asrExtract: (shotId: string, videoUrl: string) =>
+    request<{ ok: boolean; text: string; segments: { start: number; end: number; text: string }[]; durationSec: number; taskId: string; audioUrl?: string; warning?: string }>('shots/asr-extract', { method: 'POST', body: { shotId, videoUrl } }),
+  /* [v66-问题2] 镜头视频历史：按分镜查 / 按项目查（工作台合并预览区汇总用） */
+  shotVideoHistory: (shotId?: string, projectId?: string) =>
+    request<{ items: VideoHistoryItem[] }>(shotId
+      ? `shots/${encodeURIComponent(shotId)}/video-history`
+      : `shots/video-history?project_id=${encodeURIComponent(projectId ?? '')}`, { method: 'GET' }),
+  /* [v81] 审核某条镜头视频历史：status = candidate | approved | rejected（批准回写分镜主视频） */
+  reviewShotVideo: (historyId: string, status: 'candidate' | 'approved' | 'rejected') =>
+    request<VideoHistoryItem>(`shots/video-history/${encodeURIComponent(historyId)}/review`, { method: 'POST', body: { status } }),
+
+  /* ========== [v89] 分镜镜头（一个分镜拆多个镜头 SH01/SH02...） ========== */
+  /** 某个分镜的镜头列表 */
+  listShotLenses: (shotId: string) =>
+    request<{ items: ShotLens[] }>(`shots/${encodeURIComponent(shotId)}/lenses`),
+  /** 镜头生成：针对该分镜生成镜头列表（替换现有镜头） */
+  generateShotLenses: (shotId: string, body?: { model?: string; count?: number; prompt?: string }) =>
+    request<{ items: ShotLens[] }>(`shots/${encodeURIComponent(shotId)}/lenses/generate`, { method: 'POST', body: body ?? {} }),
+  /** 手动新增一个镜头 */
+  createShotLens: (shotId: string) =>
+    request<ShotLens>(`shots/${encodeURIComponent(shotId)}/lenses`, { method: 'POST' }),
+  /** 编辑镜头（只改传入字段） */
+  updateShotLens: (lensId: string, patch: Partial<ShotLens>) =>
+    request<ShotLens>(`shot-lenses/${encodeURIComponent(lensId)}`, { method: 'PATCH', body: patch }),
+  /** 删除镜头 */
+  deleteShotLens: (lensId: string) =>
+    request<{ ok: boolean }>(`shot-lenses/${encodeURIComponent(lensId)}`, { method: 'DELETE' }),
+
+  /* ========== 积分 ========== */
+  /* [v134] 响应新增服务端聚合的 total* 字段（明细只取最近 200 条，不能拿来求和当累计） */
+  points: () =>
+    request<{
+      balance: number;
+      transactions: CreditTransaction[];
+      totalRecharge?: number;
+      totalConsume?: number;
+      totalRefund?: number;
+    }>('points'),
+
+  recharge: (credits: number) =>
+    request<{ balance: number }>('points/recharge', { method: 'POST', body: { credits } }),
+
+  redeemCode: (code: string) =>
+    request<{ success: boolean; credits: number; balance: number }>('credits/redeem', { method: 'POST', body: { code } }),
+
+  redeemHistory: () =>
+    request<{ records: RedeemRecord[] }>('credits/redeem-history'),
+
+  consume: (p: {
+    nodeId: WorkflowNodeId; nodeName: string; providerName: string; modelName: string;
+    projectId?: string; simulateFail?: boolean;
+  }) =>
+    request<{ success: boolean; credits: number; tokens: number; balance?: number; error?: string }>('points/consume', {
+      method: 'POST', body: p,
+    }),
+
+  /* ========== 套餐 / 会员等级 ========== */
+  packages: () => request<{ packages: RechargePackage[] }>('packages'),
+
+  orderPackage: (packageId: string) =>
+    request<{ balance: number; credits: number; actual: number }>('packages/order', { method: 'POST', body: { packageId } }),
+
+  memberLevels: () => request<{ memberLevels: MemberLevel[] }>('member-levels'),
+
+  /* ========== 节点配置 / 调用日志 ========== */
+  nodeConfigs: () => request<{ configs: Record<string, NodeModelConfig> }>('node-configs'),
+
+  updateNodeConfig: (nodeId: WorkflowNodeId, patch: Partial<NodeModelConfig>) =>
+    request<{ ok: boolean }>(`node-configs/${nodeId}`, { method: 'PUT', body: patch }),
+
+  callLogs: () => request<{ logs: CallLog[] }>('call-logs'),
+
+  /* ========== 管理后台 ========== */
+  adminTenants: () => request<{ tenants: Tenant[] }>('admin/tenants'),
+  addTenant: (t: { name: string; status: string; quota: number; permissions: string[]; tenantAdminPhone?: string; tenantAdminName?: string }) =>
+    request<{ tenant: Tenant }>('admin/tenants', { method: 'POST', body: t }),
+  updateTenant: (id: string, patch: Partial<Tenant>) =>
+    request<{ tenant: Tenant }>(`admin/tenants/${id}`, { method: 'PUT', body: patch }),
+  deleteTenant: (id: string) => request<{ ok: boolean }>(`admin/tenants/${id}`, { method: 'DELETE' }),
+
+  adminRedemptionCodes: (tenantId?: string) =>
+    request<{ codes: RedemptionCode[]; total: number }>(`admin/redemption-codes${tenantId ? `?tenantId=${tenantId}` : ''}`),
+  adminGenerateCodes: (body: { count: number; credits: number; tenantId?: string | null; expireDays?: number; remark?: string }) =>
+    request<{ codes: RedemptionCode[]; count: number }>('admin/redemption-codes', { method: 'POST', body }),
+  adminVoidCodes: (ids: string[]) =>
+    request<{ ok: boolean; affected: number }>('admin/redemption-codes/void', { method: 'POST', body: { ids } }),
+  adminRedeemHistory: () =>
+    request<{ records: RedemptionCode[] }>('admin/redemption-codes/history'),
+
+  /* [v120] 对象存储配置（MinIO 后台可配置，保存后即时切换 local/minio）
+     GET 返回 secretKey 已脱敏（"******"），hasSecretKey 标识是否已保存过 */
+  adminStorageConfig: () =>
+    request<{ config: { type: string; endpoint: string; accessKey: string; secretKey: string; bucket: string; publicBase: string; enabled: boolean; hasSecretKey: boolean; hasAccessKey: boolean } }>('admin/storage-config'),
+  /* secretKey 留空 = 不修改（沿用已存值） */
+  saveAdminStorageConfig: (body: { type: 'local' | 'minio'; endpoint?: string; accessKey?: string; secretKey?: string; bucket?: string; publicBase?: string; enabled?: boolean }) =>
+    request<{ ok: boolean; currentType: string; message: string }>('admin/storage-config', { method: 'PUT', body }),
+  /* [v120c] 一键迁移存量本地对象（本地 MinIO / localhost 文件）到目标公网 MinIO 并替换 DB URL */
+  migrateStorage: (body: { endpoint: string; accessKey: string; secretKey: string; bucket?: string; publicBase: string }) =>
+    request<{ ok: boolean; scanned: number; migrated: number; failed: number; replacedRows: number; message: string }>('admin/storage-migrate', { method: 'POST', body }),
+
+  /* [v162e-4] 系统并发配置（生图每轮并行张数 / 上游密钥并发数），保存后热生效、无需重启
+     起因：这些值原本硬编码在 Java 常量里（生图 3 张/轮、同 key 并发 1 = 硬串行），改一次要发版 */
+  adminSysConfigs: () =>
+    request<{
+      groups: string[];
+      items: {
+        key: string; value: string; defaultValue: string; group: string; valueType: string;
+        name: string; remark: string; modified: boolean; updatedAt: string | null; updatedBy: string | null;
+      }[];
+      keyConcurrency: number;
+      keyMinGapMs: number;
+    }>('admin/sys-configs'),
+  saveAdminSysConfigs: (values: Record<string, string>) =>
+    request<{ ok: boolean; imageBatchSize: number; imageTaskConcurrency: number; keyConcurrency: number; keyMinGapMs: number; message: string }>(
+      'admin/sys-configs', { method: 'PUT', body: { values } }),
+
+  /* [B6-需求3] 火山虚拟人像库配置（火山官方 Ark / AK-SK）
+     GET 返回 AK/SK 已脱敏（"******"），hasAccessKey/hasSecretKey 标识是否已保存过；
+     assetGroupId 需由用户在火山控制台创建后填入（后端不会自动建组） */
+  adminVolcAssetConfig: () =>
+    request<{ config: { accessKey: string; secretKey: string; assetGroupId: string; projectName: string; enabled: boolean; hasAccessKey: boolean; hasSecretKey: boolean; updatedAt: string | null } }>('admin/volc-asset-config'),
+  saveAdminVolcAssetConfig: (body: { accessKey?: string; secretKey?: string; projectName?: string; assetGroupId?: string; enabled?: boolean }) =>
+    request<{ ok: boolean; ready: boolean; message: string }>('admin/volc-asset-config', { method: 'PUT', body }),
+  discoverVolcProject: (body: { accessKey?: string; secretKey?: string; projectName?: string }) =>
+    request<{ ok: boolean; projectName: string; groupId: string; message: string }>('admin/volc-asset-config/discover-project', { method: 'POST', body }),
+  volcAssetStats: () =>
+    request<{ total: number; synced: number; pending: number }>('admin/volc-asset-config/stats'),
+  syncVolcPending: () =>
+    request<{ queued: number; skippedNoImage: number; truncated: boolean; message: string }>('admin/volc-asset-config/sync-pending', { method: 'POST' }),
+  /* [v175-需求5] 单资产重推到火山：返回资产基础信息 + 上传排队说明 */
+  resyncVolcAsset: (assetId: string) =>
+    request<{ assetId: string; name: string; kind: string; prevVolcId: string | null; message: string }>(`admin/volc-asset-config/resync/${encodeURIComponent(assetId)}`, { method: 'POST' }),
+
+  adminProviders: () => request<{ providers: ModelProvider[] }>('admin/providers'),
+  addProvider: (p: { name: string; type: string; apiUrl: string; models: string[]; status: string; apiKey?: string; authType?: string; protocol?: string; customHeaders?: Record<string, string>; remark?: string }) =>
+    request<{ provider: ModelProvider }>('admin/providers', { method: 'POST', body: p }),
+  updateProvider: (id: string, patch: Partial<ModelProvider> & { apiKey?: string }) =>
+    request<{ provider: ModelProvider }>(`admin/providers/${id}`, { method: 'PUT', body: patch }),
+  deleteProvider: (id: string) => request<{ ok: boolean }>(`admin/providers/${id}`, { method: 'DELETE' }),
+  testProvider: (id: string) => request<{ ok: boolean; latency: number; modelCount: number }>(`admin/providers/${id}/test`, { method: 'POST' }),
+  fetchProviderModels: (id: string) =>
+    request<{ ok: boolean; count: number; empty?: boolean; message?: string; models: { code: string; name: string; type: string; existing: boolean }[]; typeOptions: ModelTypeOption[] }>(`admin/providers/${id}/fetch-models`, { method: 'POST', body: {} }),
+  batchSaveModels: (id: string, models: { code: string; name?: string; type?: string }[]) =>
+    request<{ ok: boolean; saved: number; updated: number; total: number }>(`admin/providers/${id}/batch-save-models`, { method: 'POST', body: { models } }),
+
+  /* 模型类型选项（后台可配置的下拉集合） */
+  modelTypeOptions: () => request<{ options: ModelTypeOption[] }>('admin/model-type-options'),
+  addModelTypeOption: (body: { code: string; name: string; icon?: string; sortOrder?: number; status?: string }) =>
+    request<{ ok: boolean }>('admin/model-type-options', { method: 'POST', body }),
+  updateModelTypeOption: (id: string, patch: Partial<ModelTypeOption>) =>
+    request<{ ok: boolean }>(`admin/model-type-options/${id}`, { method: 'PUT', body: patch }),
+  deleteModelTypeOption: (id: string) =>
+    request<{ ok: boolean }>(`admin/model-type-options/${id}`, { method: 'DELETE' }),
+
+  /* 模型目录（供应商下模型条目管理） */
+  adminModels: () => request<{ models: CatalogModel[]; typeOptions: ModelTypeOption[] }>('admin/models'),
+  saveModel: (body: { providerId: string; code: string; name?: string; type?: string; upstreamModel?: string; isDefault?: boolean; status?: string; priceRate?: number; videoSubType?: string | null; maxDuration?: number | null }) =>
+    request<{ ok: boolean }>('admin/models', { method: 'POST', body }),
+  updateModel: (id: string, patch: Partial<CatalogModel>) =>
+    request<{ ok: boolean }>(`admin/models/${id}`, { method: 'PUT', body: patch }),
+  setModelStatus: (id: string, status: 'enabled' | 'disabled') =>
+    request<{ ok: boolean }>(`admin/models/${id}/status`, { method: 'PUT', body: { status } }),
+  deleteModel: (id: string) => request<{ ok: boolean }>(`admin/models/${id}`, { method: 'DELETE' }),
+
+  /* 模型渠道（多渠道 + 优先级 + 故障转移） */
+  modelChannels: (modelId: string) =>
+    request<{ model: { id: string; name: string; type: string }; channels: ModelChannel[] }>(`admin/models/${modelId}/channels`),
+  addModelChannel: (modelId: string, body: { providerId: string; weight?: number; timeout?: number | null; retries?: number | null; remark?: string; enabled?: boolean }) =>
+    request<{ ok: boolean }>(`admin/models/${modelId}/channels`, { method: 'POST', body }),
+  updateModelChannel: (id: string, patch: Partial<Pick<ModelChannel, 'providerId' | 'weight' | 'timeout' | 'retries' | 'remark' | 'enabled'>>) =>
+    request<{ ok: boolean }>(`admin/channels/${id}`, { method: 'PUT', body: patch }),
+  moveModelChannel: (id: string, direction: 'up' | 'down') =>
+    request<{ ok: boolean }>(`admin/channels/${id}/priority`, { method: 'PUT', body: { direction } }),
+  setModelChannelStatus: (id: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`admin/channels/${id}/status`, { method: 'PUT', body: { enabled } }),
+  batchModelChannelStatus: (ids: string[], enabled: boolean) =>
+    request<{ ok: boolean; count: number }>(`admin/channels/batch/status`, { method: 'PUT', body: { ids, enabled } }),
+  channelStatistics: (id: string) =>
+    request<{ statistics: ChannelStatistics }>(`admin/channels/${id}/statistics`),
+  deleteModelChannel: (id: string) => request<{ ok: boolean }>(`admin/channels/${id}`, { method: 'DELETE' }),
+
+  /* 资产审核（平台超级后台） */
+  adminPendingAssets: () => request<{ assets: PendingAsset[] }>('admin/assets/pending'),
+  approveAsset: (id: string) => request<{ ok: boolean }>(`admin/assets/${id}/approve`, { method: 'POST' }),
+  rejectAsset: (id: string, reason: string) =>
+    request<{ ok: boolean }>(`admin/assets/${id}/reject`, { method: 'POST', body: { reason } }),
+
+  adminBilling: () => request<{ rules: BillingRule[]; typeMultipliers?: Record<string, number>; typeOptions?: ModelTypeOption[] }>('admin/billing'),
+  updateBillingRule: (nodeId: string, patch: Partial<BillingRule>) =>
+    request<{ ok: boolean }>(`admin/billing/${nodeId}`, { method: 'PUT', body: patch }),
+  saveTypeMultipliers: (typeMultipliers: Record<string, number>) =>
+    request<{ ok: boolean; typeMultipliers: Record<string, number> }>(`admin/billing/type-multipliers`, { method: 'PUT', body: { typeMultipliers } }),
+  applyTypeRate: (type: string, priceRate: number) =>
+    request<{ ok: boolean; count: number }>(`admin/billing/apply-type-rate`, { method: 'POST', body: { type, priceRate } }),
+
+  adminPackages: () => request<{ packages: RechargePackage[] }>('packages'),
+  addPackage: (p: Omit<RechargePackage, 'id' | 'salesCount' | 'createdAt'>) =>
+    request<{ package: RechargePackage }>('admin/packages', { method: 'POST', body: p }),
+  updatePackage: (id: string, patch: Partial<RechargePackage>) =>
+    request<{ package: RechargePackage }>(`admin/packages/${id}`, { method: 'PUT', body: patch }),
+  deletePackage: (id: string) => request<{ ok: boolean }>(`admin/packages/${id}`, { method: 'DELETE' }),
+
+  updateMemberLevel: (id: string, patch: Partial<MemberLevel>) =>
+    request<{ ok: boolean }>(`admin/member-levels/${id}`, { method: 'PUT', body: patch }),
+
+  adminAnomalies: () => request<{ anomalies: AnomalyRecord[] }>('admin/anomalies'),
+  resolveAnomaly: (id: string) => request<{ ok: boolean }>(`admin/anomalies/${id}/resolve`, { method: 'POST' }),
+
+  /* 第三方请求日志 */
+  thirdPartyLogs: (params: { provider?: string; model?: string; status?: string; since?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params.provider) qs.set('provider', params.provider);
+    if (params.model) qs.set('model', params.model);
+    if (params.status) qs.set('status', params.status);
+    if (params.since) qs.set('since', params.since);
+    qs.set('page', String(params.page ?? 1));
+    qs.set('pageSize', String(params.pageSize ?? 20));
+    return request<{ logs: ThirdPartyLog[]; total: number; page: number; pageSize: number }>(`admin/third-party-logs?${qs.toString()}`, { method: 'GET' });
+  },
+  thirdPartyLogDetail: (id: string) => request<{ log: ThirdPartyLog }>(`admin/third-party-logs/${id}`),
+
+  adminStats: () => request<{
+    stats: {
+      tenantCount: number; userCount: number; projectCount: number; totalConsume: number;
+      pkgRevenue: number; pkgSales: number;
+      tenants: Tenant[]; providers: ModelProvider[];
+      nodeDist: { name: string; value: number }[];
+      modelStats: { model: string; calls: number; successRate: number; avgDuration: number }[];
+      anomalies: AnomalyRecord[];
+    };
+  }>('admin/stats'),
+
+  /* ========== 租户子后台 ========== */
+  tenantDashboard: () => request<{ userCount: number; projectCount: number; totalConsumption: number; trend: { date: string; credits: number }[] }>('tenant/dashboard'),
+  tenantStatistics: () => request<{ callCount: number; consumption: number; rechargeAmount: number }>('tenant/statistics'),
+
+  tenantUsers: () => request<{ users: TenantUser[] }>('tenant/users'),
+  tenantAddUser: (body: { phone: string; nickname: string; initialCredits: number; password: string }) =>
+    request<{ user: TenantUser }>('tenant/users', { method: 'POST', body }),
+  tenantSetUserStatus: (id: string, status: string) =>
+    request<{ ok: boolean; status: string }>(`tenant/users/${id}/status`, { method: 'PUT', body: { status } }),
+  tenantAdjustCredits: (id: string, amount: number, remark: string) =>
+    request<{ ok: boolean; balance: number }>(`tenant/users/${id}/adjust-credits`, { method: 'POST', body: { amount, remark } }),
+  tenantUserDetail: (id: string) => request<{ user: TenantUser }>(`tenant/users/${id}`),
+  tenantUserProjects: (id: string) => request<{ projects: { id: string; name: string; type: string; status: string; created_at: string }[] }>(`tenant/users/${id}/projects`),
+  tenantUserConsumption: (id: string) => request<{ transactions: CreditTransaction[] }>(`tenant/users/${id}/consumption`),
+
+  tenantCodes: () => request<{ codes: RedemptionCode[]; total: number }>('tenant/redemption-codes'),
+
+  /* 租户子后台: 模型池 */
+  tenantAvailableModels: () => request<{ models: CatalogModel[] }>('tenant/models/available'),
+  tenantModels: () => request<{ models: CatalogModel[] }>('tenant/models'),
+  tenantSetModels: (modelIds: string[]) =>
+    request<{ ok: boolean; count: number }>('tenant/models', { method: 'POST', body: { modelIds } }),
+
+  /* 租户子后台: 资产审核 */
+  tenantPendingAssets: () => request<{ assets: PendingAsset[] }>('tenant/assets/pending'),
+  tenantApproveAsset: (id: string) => request<{ ok: boolean }>(`tenant/assets/${id}/approve`, { method: 'POST' }),
+  tenantRejectAsset: (id: string, reason: string) =>
+    request<{ ok: boolean }>(`tenant/assets/${id}/reject`, { method: 'POST', body: { reason } }),
+  tenantGenerateCodes: (body: { credits: number; count: number; expireDays: number; remark?: string }) =>
+    request<{ codes: RedemptionCode[]; count: number }>('tenant/redemption-codes', { method: 'POST', body }),
+  tenantVoidCodes: (ids: string[]) =>
+    request<{ ok: boolean; affected: number }>('tenant/redemption-codes/void', { method: 'POST', body: { ids } }),
+  tenantCodeHistory: () => request<{ records: RedeemRecord[] }>('tenant/redemption-codes/history'),
+
+  /* ========== 成片合成导出（M2-① 本地 FFmpeg 渲染管线） ========== */
+  renderSubmit: (projectId: string, episodeNo?: number, withVoice?: boolean, burnSubtitle?: boolean) => {
+    const params = new URLSearchParams();
+    if (episodeNo != null) params.set('episodeNo', String(episodeNo));
+    if (withVoice != null) params.set('withVoice', String(withVoice));
+    if (burnSubtitle != null) params.set('burnSubtitle', String(burnSubtitle));
+    const qs = params.toString();
+    return request<{ ok: boolean; message: string; taskId?: string | null; progress?: number; outputId?: string | null }>(
+      `projects/${projectId}/render${qs ? `?${qs}` : ''}`,
+      { method: 'POST', body: {} }
+    );
+  },
+  renderStatus: (projectId: string) =>
+    request<{ progress: number; exportUrl?: string | null; failed?: boolean }>(`projects/${projectId}/render-status`),
+
+  /* ---------- v59 剪辑工作台：时间线 + 成片记录 ---------- */
+  /** 片段：in/out = 源视频裁剪区间（秒），muted = 该片段配音静音 */
+  projectTimeline: (projectId: string, episodeNo?: number) =>
+    request<{ episodeNo: number; clips: TimelineClip[]; withVoice: boolean; burnSubtitle: boolean; saved: boolean }>(
+      `projects/${projectId}/timeline${episodeNo != null ? `?episodeNo=${episodeNo}` : ''}`),
+  saveProjectTimeline: (projectId: string, body: { episodeNo?: number; clips: TimelineClip[]; withVoice?: boolean; burnSubtitle?: boolean }) =>
+    request<{ episodeNo: number; clips: TimelineClip[]; withVoice: boolean; burnSubtitle: boolean; saved: boolean }>(
+      `projects/${projectId}/timeline`, { method: 'PUT', body }),
+  renderOutputs: (projectId: string, episodeNo?: number) =>
+    request<{ outputs: RenderOutputItem[] }>(
+      `projects/${projectId}/render-outputs${episodeNo != null ? `?episodeNo=${episodeNo}` : ''}`),
+  deleteRenderOutput: (projectId: string, outputId: string) =>
+    request<{ ok: boolean }>(`projects/${projectId}/render-outputs/${outputId}`, { method: 'DELETE' }),
+
+  /* ========== TTS 配音（v54） ========== */
+  /* v56: 支持 speed（语速倍率 0.5~2）/ emotion（情感），后端转 MiniMax voice_setting + tts_speed 落库 */
+  voiceGenerate: (projectId: string, shotIds?: string[], model?: string, voice?: string, speed?: number, emotion?: string) =>
+    request<{
+      items: { shotId: string; ok: boolean; simulated: boolean; voiceUrl: string | null; ttsVoice: string | null; error?: string | null; voiceId?: string | null }[];
+      total: number;
+      success: number;
+      failed: number;
+      simulated: boolean;
+    }>(`shots/voice-generate`, {
+      method: 'POST',
+      body: { projectId, shotIds, model, voice, speed, emotion },
+    }),
+  voiceStatus: (projectId: string) =>
+    request<{
+      items: { shotId: string; dialogue: string | null; voiceStatus: string | null; voiceUrl: string | null; ttsVoice: string | null; simulated: boolean; voiceId?: string | null; speed?: number | null; emotion?: string | null }[];
+      total: number;
+      done: number;
+    }>(`shots/voice-status?project_id=${projectId}`),
+};

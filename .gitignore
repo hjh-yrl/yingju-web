@@ -1,0 +1,47 @@
+# 环境变量（含 Supabase anon key / 存储前缀，不入库；改由 .env.example 占位）
+.env
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Logs
+/logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+output
+*.local
+package-lock.json
+playwright-report
+test-results
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+package.json.[0-9]*
+.sync
+history/*.json
+.vite_cache
+/.skills
+/tasks
+.native-wind-cache
+.vite
+
+# 本地验证脚本 / E2E 产物（不入库）— 补充
+.tools/
+e2e-artifacts/
+.tmp-*
