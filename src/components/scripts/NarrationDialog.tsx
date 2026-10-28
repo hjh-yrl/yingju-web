@@ -9,8 +9,13 @@
    · 关窗 ≠ 取消：轮询在组件内继续跑，done 时自动把弹窗打开
    · 不新增「深度思考」类开关（用户要求去掉） */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Clock, Film, ImagePlus, Link2, Loader2, RotateCcw, Scissors, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, Clapperboard, Clock, Film, ImagePlus, Link2, Loader2, Mic, RotateCcw, Scissors, Sparkles, X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -60,9 +65,11 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   /** 落库成功后回传新项目 id（父组件负责跳转） */
   onCreated: (projectId: string) => void;
+  /** [v263c] 顶栏「切换 → 跳舞复刻」：由调用方关掉本弹窗、打开跳舞复刻弹窗（两者都是弹窗，不走路由） */
+  onSwitchToDance?: () => void;
 };
 
-export function NarrationDialog({ open, onOpenChange, onCreated }: Props) {
+export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance }: Props) {
   const [step, setStep] = useState<Step>('input');
 
   /* ---- ① 输入页状态 ---- */
@@ -399,7 +406,40 @@ export function NarrationDialog({ open, onOpenChange, onCreated }: Props) {
         }}
       >
         <DialogContent className="max-w-[calc(100%-2rem)] md:max-w-3xl">
-          <DialogHeader>
+          {/* [v263c] 顶栏「当前视频功能 + 切换」——与「跳舞复刻」弹窗同一套形态，
+              两个弹窗可以互相切换（用户：「你既然加了，那就都加切换」）。
+              `-mx-6 -mt-6` 抵掉 DialogContent 默认 p-6 做整边出血；`pr-12` 给内置关闭 X 让位。 */}
+          <div className="-mx-6 -mt-6 mb-1 flex items-center gap-3 border-b border-border px-4 py-3 pr-12">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary/10">
+              <Mic className="h-5 w-5 text-primary" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] leading-4 text-muted-foreground">当前视频功能</div>
+              <div className="truncate text-base font-semibold leading-6">口播视频生成</div>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="shrink-0 rounded-full" data-testid="narration-switch">
+                  切换 <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel className="text-xs text-muted-foreground">视频功能</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem disabled className="gap-2">
+                  <Mic className="h-4 w-4" /> 口播视频生成
+                  <Badge variant="secondary" className="ml-auto text-[10px]">当前</Badge>
+                </DropdownMenuItem>
+                <DropdownMenuItem className="gap-2" onClick={() => onSwitchToDance?.()}>
+                  <Clapperboard className="h-4 w-4" /> 跳舞复刻
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+
+          {/* 输入页时顶栏已经写了功能名 → 标题对读屏保留、视觉隐藏，避免同一个名字出现两次；
+              提示词 / 项目信息两步的标题是**新的状态信息**，照常显示。 */}
+          <DialogHeader className={step === 'input' ? 'sr-only' : undefined}>
             <DialogTitle className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary" />
               {title}

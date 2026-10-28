@@ -16,6 +16,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ChannelBusyBanner } from '@/components/common/ChannelBusyBanner';
+/* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
+import { CREDIT_APPROX, CREDIT_UNIT, CostTag, videoUnit } from '@/components/common/CostTag';
 import { readGlobalChatModel } from '@/components/common/GlobalModelSelect';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -983,7 +985,7 @@ export const StoryboardManagePage: React.FC = () => {
   return (
     /* [v84] 页面高度锁定到视口（顶栏 4rem）并 overflow-hidden：滚动只发生在中栏内部，
        左侧「分镜导航」块与右侧任务列表一样保持固定不动（此前页面整体滚动会把左导航一起带走） */
-    <div className="flex flex-col h-full lg:h-[calc(100vh-4rem)] lg:overflow-hidden">
+    <div className="flex flex-col h-full lg:h-[calc(100vh-var(--app-header-h,4rem))] lg:overflow-hidden">
       {/* 顶部工具栏（项目级） */}
       <div className="border-b border-border bg-card px-4 py-3 flex flex-col md:flex-row md:items-center gap-3 shrink-0">
         <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
@@ -1003,6 +1005,13 @@ export const StoryboardManagePage: React.FC = () => {
             title={`一键跑完整链路：分镜生成 → 分镜镜头生成 → 自动匹配资产 → 提示词提取 → 视频生成（可在弹窗内确认参数与模型）`}>
             {pipelineRunning ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 mr-1" />}
             一键生成
+            {/* [v258] 这条链路的大头是视频：每镜一条视频 = 180(480P)/300(720P)，
+                另有资产 200/张、分镜/提示词的少量 token 费 → 标「每镜」单价 + tooltip 说清总价看镜头数 */}
+            <CostTag
+              credits={videoUnit(project.videoResolution)}
+              suffix="/镜"
+              hint={`每镜至少 ${videoUnit(project.videoResolution)} 积分（视频生成，按项目 ${project.videoResolution} 计价）；另加分镜/镜头/资产/提示词的少量消耗。总价 = 镜头数 × 单价 + 资产数 × 200`}
+            />
           </Button>
           {/* v80m: 场景添加移到顶部（项目信息左边）；项目信息改为弹窗展示项目名称+背景；去视频工作台按钮已删除（v80n） */}
           {/* [v220-需求2] 剧集添加放在「场景添加」左边：剧集通常由剧本生成带出，但 need_script=0
@@ -1081,13 +1090,31 @@ export const StoryboardManagePage: React.FC = () => {
               ) : !episodes.length ? (
                 <div className="px-4 py-8 text-center space-y-3">
                   {/* [v220-需求2] 原本文案只说「请先生成剧本」——但 need_script=0（不需剧本）的项目
-                      永远没有剧本入口，用户就彻底卡死、连一集都建不出来。这里给手动建集。 */}
-                  <p className="text-xs text-muted-foreground">该项目还没有剧集</p>
+                      永远没有剧本入口，用户就彻底卡死、连一集都建不出来。这里给手动建集。
+                      [v257] 三处修正：
+                        ① 「去生成剧本」原来跳 `/script?project=xxx` —— **这个路由根本不存在**
+                           （routes.tsx 里剧本页是 `/project/:id/script-edit`，且 ScriptEditPage 只读
+                           useParams().id，不读 ?project=）→ 点了就丢项目，等于死链。改成真实路由。
+                        ② 文案说清「为什么会没有剧集」和「两条路分别是什么」。
+                        ③ need_script=false 的项目，「手动添加剧集」才是主按钮（这时候它是唯一入口）。 */}
+                  <p className="text-xs text-muted-foreground text-pretty leading-relaxed">
+                    {project.needScript === false
+                      ? '还没有剧集。先建一集，再往里添加场景和分镜。'
+                      : '还没有剧集。生成剧本会自动带出集和幕；也可以先手动建一集。'}
+                  </p>
                   <div className="flex flex-col gap-2">
-                    <Button size="sm" onClick={() => setEpisodeAddOpen(true)}>添加剧集</Button>
                     {project.needScript !== false && (
-                      <Button size="sm" variant="outline" onClick={() => navigate(`/script?project=${project.id}`)}>去生成剧本</Button>
+                      <Button size="sm" onClick={() => navigate(`/project/${project.id}/script-edit`)}>
+                        去生成剧本
+                      </Button>
                     )}
+                    <Button
+                      size="sm"
+                      variant={project.needScript === false ? 'default' : 'outline'}
+                      onClick={() => setEpisodeAddOpen(true)}
+                    >
+                      {project.needScript === false ? '添加剧集' : '手动添加剧集'}
+                    </Button>
                   </div>
                 </div>
               ) : (() => {
@@ -1240,6 +1267,9 @@ export const StoryboardManagePage: React.FC = () => {
               <ShotMakePanel
                 projectId={project.id}
                 aspectRatio={project.aspectRatio}
+                /* [v262] 传项目分辨率：制作页的分辨率默认必须跟项目，
+                   否则 480P 的项目进去默认按 720P 下单，每条静默多扣 120 积分 */
+                videoResolution={project.videoResolution}
                 episodes={episodes}
                 shots={shots}
                 targetShotId={makeShotId}
@@ -1660,6 +1690,8 @@ export const StoryboardManagePage: React.FC = () => {
             <Button onClick={() => void submitGenShots()} disabled={!genAck || genRunning}>
               {genRunning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
               {genRunning ? '生成中…' : genBackground ? '后台开始生成' : '提交生成'}
+              {/* [v258] 分镜脚本按 token 实扣（流水 avg 25.5，min 2 / max 82）→ 只能给「约」，按集计 */}
+              {!genRunning && <CostTag credits={CREDIT_APPROX.storyboardPerEpisode} approx suffix="/集" />}
             </Button>
           </DialogFooter>
         </DialogContent>

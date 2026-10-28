@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>深度动作捕捉 · 本地实验</title>
+    <style>
+      body { font: 14px/1.6 system-ui, sans-serif; margin: 0; padding: 24px; background: #0f1115; color: #e5e7eb; }
+      h1 { font-size: 16px; margin: 0 0 16px; }
+      .row { display: flex; gap: 16px; align-items: flex-start; }
+      canvas, video { background: #000; border: 1px solid #2a2f3a; border-radius: 8px; }
+      button { padding: 8px 16px; border-radius: 999px; border: 0; background: #6366f1; color: #fff; font-size: 14px; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: not-allowed; }
+      #log { margin-top: 16px; font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; color: #9ca3af; }
+      #bar { height: 6px; background: #1f2430; border-radius: 999px; overflow: hidden; margin: 12px 0; width: 480px; }
+      #bar > div { height: 100%; width: 0; background: #6366f1; transition: width .15s; }
+    </style>
+  </head>
+  <body>
+    <h1>深度动作捕捉（Depth Anything V2 · 浏览器本地推理）</h1>
+    <input id="file" type="file" accept="video/*" data-testid="dl-file" />
+    <button id="run" data-testid="dl-run" disabled>开始捕捉</button>
+    <div id="bar"><div></div></div>
+    <div id="log" data-testid="dl-log">等待选择视频…</div>
+
+    <div class="row" style="margin-top: 16px">
+      <video id="src" width="320" controls></video>
+      <video id="out" width="320" controls data-testid="dl-out"></video>
+    </div>
+    <p><a id="dl" data-testid="dl-download" style="color: #818cf8" download="depth.webm">下载深度视频</a></p>
+
+    <script type="module">
+      import { captureDepthVideo } from '/src/lib/depthCapture.ts';
+
+      const $ = (id) => document.getElementById(id);
+      const fileInput = $('file');
+      const runBtn = $('run');
+      const log = $('log');
+      const bar = $('bar').firstElementChild;
+      let picked = null;
+      let last = null;
+
+      const say = (m) => { log.textContent = m; };
+
+      /* 调试用：?max=1&fps=12 缩短处理时长，便于反复测速度 */
+      const qs = new URLSearchParams(location.search);
+      const MAX_SEC = Number(qs.get('max') ?? 15) || 15;
+      const FPS = Number(qs.get('fps') ?? 12) || 12;
+
+      fileInput.addEventListener('change', (e) => {
+        picked = e.target.files?.[0] ?? null;
+        runBtn.disabled = !picked;
+        if (!picked) return;
+        const u = URL.createObjectURL(picked);
+        $('src').src = u;
+        say(`已选：${picked.name}（${(picked.size / 1048576).toFixed(1)} MB）`);
+      });
+
+      runBtn.addEventListener('click', async () => {
+        if (!picked) return;
+        runBtn.disabled = true;
+        const t0 = performance.now();
+        try {
+          const r = await captureDepthVideo(picked, {
+            fps: FPS,
+            maxSeconds: MAX_SEC,
+            outWidth: 480,
+            onProgress: (p) => {
+              if (p.phase === 'infer') {
+                bar.style.width = `${Math.round((p.done / p.total) * 100)}%`;
+                say(`推理中 ${p.done}/${p.total} 帧 · 剩余约 ${p.etaSec ?? '?'} 秒`);
+              } else if (p.phase === 'model') {
+                say(p.done ? '模型已就绪' : '正在加载模型（首次约 49MB）…');
+              } else if (p.phase === 'mux') {
+                say(p.done ? '封装完成' : '正在封装…');
+              }
+            },
+          });
+          const url = URL.createObjectURL(r.blob);
+          $('out').src = url;
+          $('dl').href = url;
+          last = {
+            size: r.blob.size,
+            frames: r.frames,
+            width: r.width,
+            height: r.height,
+            fps: r.fps,
+            elapsedMs: r.elapsedMs,
+            sourceDurationSec: r.sourceDurationSec,
+            processedSec: r.processedSec,
+            wallMs: Math.round(performance.now() - t0),
+            backend: r.backend,
+            url,
+          };
+          window.__lastDepth = last;
+          say(
+            `完成：${r.frames} 帧 / ${r.width}×${r.height} / ${(r.blob.size / 1048576).toFixed(2)} MB / ` +
+              `${r.backend} · 处理 ${r.processedSec.toFixed(1)} 秒素材用时 ${(r.elapsedMs / 1000).toFixed(1)} 秒`,
+          );
+          bar.style.width = '100%';
+        } catch (e) {
+          window.__lastDepthError = String(e && e.stack ? e.stack : e);
+          say('失败：' + String(e && e.message ? e.message : e));
+        } finally {
+          runBtn.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

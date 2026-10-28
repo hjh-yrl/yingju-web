@@ -3,6 +3,8 @@ import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ArrowRight, AudioLines, Loader2, Pause, Play, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+/* [v258] 按钮内积分消耗标签（配音固定 2 积分/条） */
+import { CREDIT_UNIT, CostTag } from '@/components/common/CostTag';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
@@ -118,6 +120,13 @@ export const VoiceNode: React.FC<NodeProps> = ({ project, update, advance }) => 
             <Button className="shrink-0" onClick={generateAll} disabled={loading || dialogueCount === 0}>
               {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
               {loading ? '音频模型合成中…' : '一键合成全部配音'}
+              {/* [v258] 配音固定 2 积分/条（points_transactions 61 笔全是 2）→ 总价 = 对白数 × 2，可精确算 */}
+              {!loading && dialogueCount > 0 && (
+                <CostTag
+                  credits={dialogueCount * CREDIT_UNIT.voice}
+                  hint={`${dialogueCount} 条对白 × 2 积分/条 = ${dialogueCount * CREDIT_UNIT.voice} 积分`}
+                />
+              )}
             </Button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-2 border-t border-border">

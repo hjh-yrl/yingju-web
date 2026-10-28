@@ -303,6 +303,13 @@ export const api = {
     request<{ taskId: string }>('narration/classify', { method: 'POST', body: payload }),
   narrationClassifyTask: (taskId: string) =>
     request<NarrationClassifyDto>(`narration/classify/${encodeURIComponent(taskId)}`),
+  /* [v266] 跳舞复刻落库：建「项目 + 1 集 + 1 幕 + 1 分镜」。
+     上传/解析/分类全部复用上面的 narration*，**只有落库这一步单开**（要挂参考视频 + 写复刻模式）。
+     幂等：同一段参考视频 2 分钟内重复提交返回同一项目，idempotent=true。 */
+  /* [v269] depthVideoUrl = 深度动捕产物（实际下发给模型的那一份）；不传/空串时后端回落 referenceVideoUrl。
+     referenceVideoUrl 仍是原始视频：UI 回放、2 分钟幂等键、以及「保留音乐」的音轨来源都靠它。 */
+  danceCommit: (payload: { characterImageUrl: string; characterName: string; characterAge: string; referenceVideoUrl: string; durationSec: number; projectName: string; aspectRatio: string; videoResolution: string; replicaMode: 'standard' | 'enhance'; keepAudio: boolean; depthVideoUrl?: string }) =>
+    request<{ projectId: string; shotId: string; idempotent: boolean }>('dance/commit', { method: 'POST', body: payload }),
   /* [v240] 上传返回原图 + 缩略图（分类用缩略图省 token，生成提示词仍用原图） */
   narrationUploadImage: (file: File) => {
     const fd = new FormData();

@@ -267,6 +267,11 @@ export const PROMPT_NODE_OPTIONS: { value: string; label: string }[] = [
      不是给模型自由发挥的文案：改它等于改接口，字段名/枚举写错会让识别结果整体作废。
      不配也能跑（代码里有内置契约兜底）。 */
   { value: 'narration_classify', label: '口播参考图分类' },
+  /* [v268] 跳舞复刻：标准 / 增强两档各一条独立模板。同一节点无法区分档位
+     （`applyOrDefault` 取的是「该节点首个启用模板」，有模板就整体替换内置文案），
+     合并 = 后台改「标准」会把「增强」一起改掉，两档就没区别了。 */
+  { value: 'replica_prompt_standard', label: '跳舞复刻提示词·标准模式' },
+  { value: 'replica_prompt_enhance', label: '跳舞复刻提示词·增强模式' },
   { value: 'video', label: '视频生成' },
   { value: 'script', label: '剧本生成(旧)' },
   { value: 'voice', label: '配音' },
@@ -307,8 +312,10 @@ export interface ShotGenerationParams {
   model?: string;
   parameters?: Record<string, unknown>;
   /** v41(任务4): 生成模式 text2video / image2video（图生视频）
-   *  [v129] 新增 reference2video（参考生视频，r2v 多图参考）；image2video 保留给首帧图生（i2v） */
-  mode?: 'text2video' | 'image2video' | 'reference2video';
+   *  [v129] 新增 reference2video（参考生视频，r2v 多图参考）；image2video 保留给首帧图生（i2v）
+   *  [v267] 新增 video_replica（视频复刻）。跳舞复刻建的分镜由后端直接写
+   *  `generation_params={"mode":"video_replica"}`，前端要能读到并据此把制作页默认到复刻模式。 */
+  mode?: 'text2video' | 'image2video' | 'reference2video' | 'video_replica';
 }
 
 export interface Storyboard {

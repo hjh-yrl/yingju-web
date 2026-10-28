@@ -232,6 +232,13 @@ const NODE_PLACEHOLDERS: Record<string, PlaceholderDoc[]> = {
     { key: 'refList', desc: '参考图编号清单，形如「图片1、图片2、图片3」；无图时为「无」' },
     { key: 'videoUrl', desc: '源视频地址；未上传时为空串' },
   ],
+  /* ---- [v268] 跳舞复刻：标准 / 增强两档 ---- */
+  replica_prompt_standard: [
+    { key: 'refIndex', desc: '人物参考图在最终参考图顺序里的位置，即提示词里的 @ImageN（当前这条链路固定为 1）' },
+  ],
+  replica_prompt_enhance: [
+    { key: 'refIndex', desc: '人物参考图在最终参考图顺序里的位置，即提示词里的 @ImageN（当前这条链路固定为 1）' },
+  ],
   /* [v240] 参考图分类：输出是给代码解析的 JSON，不是文案 */
   narration_classify: [
     { key: 'refCount', desc: '本次要分类的图片张数（输出数组长度必须等于它）' },
@@ -258,6 +265,9 @@ const NODE_NOTES: Record<string, string> = {
   /* [v240] 分类模板是**接口契约**，改坏=识别结果整体作废 */
   narration_classify: '🔴 这条不是文案而是接口：必须只输出 JSON 数组、长度 = {refCount}、字段为 index/kind/name/confidence/age/evidence，kind 只能取 character/scene/prop/costume/hairstyle/shoes/unknown。age 只有 kind=character 时才给，取值婴儿/幼儿/儿童/少年/青年/成年/中年/老年/高龄（其它类目给空串）—— 人物资产落库要按它建「年龄段」节点，写错或漏掉就只落一行扁平资产。字段名或枚举写错，整批识别结果会被丢弃（缺项按「待分类」处理）。',
   prompt_expand: '镜头数量与时间轴以本模板为准，{currentPrompt} 仅供文风参考。',
+  /* [v268] 复刻两档：这两条就是「点开始生成时实际发出去的提示词」，见下三条约束 */
+  replica_prompt_standard: '🔴 这是**直接发给视频模型**的提示词，不是给人看的说明。三条硬约束：① 人物必须用 @Image{refIndex} 引用参考图（写成「参考图中人物」模型认不出是哪张图）；② 时长、比例、分辨率由系统另传参数，提示词里不要写；③ 两档模板各改各的，改「标准」不影响「增强」。',
+  replica_prompt_enhance: '🔴 这是**直接发给视频模型**的提示词，不是给人看的说明。三条硬约束：① 人物必须用 @Image{refIndex} 引用参考图；② 时长、比例、分辨率由系统另传参数，提示词里不要写；③ 增强档要靠**约束更具体**（逐帧一致、逐拍对齐、不得自由发挥）来体现，不是把标准档复制一遍。',
 };
 
 /* [v183] 尚未接入模板渲染的旧节点：填了不生效，需明确告知，避免管理员白折腾 */

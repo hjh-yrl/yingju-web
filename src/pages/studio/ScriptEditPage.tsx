@@ -7,6 +7,10 @@ import {
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+/* [v257] 空状态里的「问 AI 助手」示例问题 */
+import { AskAssistantChip } from '@/components/common/AskAssistant';
+/* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
+import { CREDIT_APPROX, CREDIT_UNIT, CostTag } from '@/components/common/CostTag';
 import { readGlobalChatModel } from '@/components/common/GlobalModelSelect';
 import { GenerateScriptDialog } from '@/components/scripts/GenerateScriptDialog';
 import { ScriptImportDialog } from '@/components/scripts/ScriptImportDialog';
@@ -554,12 +558,12 @@ export const ScriptEditPage: React.FC = () => {
   const script = project.script;
 
   return (
-    /* [v175-复2] 高度对齐右侧「任务列表」：任务栏用的是 sticky top-16 + h-[calc(100vh-4rem)]，
+    /* [v175-复2] 高度对齐右侧「任务列表」：任务栏用的是 sticky top-16 + h-[calc(100vh-var(--app-header-h,4rem))]，
        直接按视口算高、不依赖父级。本页同样按视口锁高 + overflow-hidden，
        这样左右两列卡片都铺满视口内高度，且不会把整页撑高产生滚动条。
        （此前用 min-h-full / flex-1 都不行：UserLayout 外层是 min-h-screen，
         没有固定高度 → flex-1 会随内容无限增长，实测页面被撑到 2325px。） */
-    <div className="flex h-[calc(100vh-4rem)] min-h-0 flex-col overflow-hidden">
+    <div className="flex h-[calc(100vh-var(--app-header-h,4rem))] min-h-0 flex-col overflow-hidden">
       {/* 顶栏 */}
       <div className="flex flex-col md:flex-row md:items-center gap-3 px-4 md:px-6 py-4 border-b border-border">
         <Link to={`/project/${project.id}`} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground shrink-0">
@@ -597,6 +601,8 @@ export const ScriptEditPage: React.FC = () => {
           <Button variant="outline" size="sm" onClick={() => setGenDialogOpen(true)} disabled={generating}>
             {generating ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Wand2 className="h-3.5 w-3.5 mr-1" />}
             生成剧本
+            {/* [v258] 按 token 实扣 → 只能给「约」，且是每集口径（集数在弹窗里选） */}
+            <CostTag credits={CREDIT_APPROX.scriptPerEpisode} approx suffix="/集" />
           </Button>
           {/* v32: 导入剧本（紫色实心按钮，弹导入弹窗） */}
           <Button size="sm" onClick={() => setImportOpen(true)} disabled={generating}>
@@ -685,9 +691,46 @@ export const ScriptEditPage: React.FC = () => {
             {loading ? (
               <div className="py-12 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
             ) : !episodes.length ? (
-              <div className="p-4 text-center">
-                <p className="text-xs text-muted-foreground mb-3">暂无集，创建第一集开始剧本创作</p>
-                <Button size="sm" onClick={addEpisode}><Plus className="h-3.5 w-3.5 mr-1" />新建集</Button>
+              /* [v257] 空状态改决策卡：原来只有一句「暂无集，创建第一集开始剧本创作」+ 新建集按钮，
+                 等于默认「你自己写」；而多数新用户想要的是 AI 直接生成。
+                 现在两条路都摆出来并标明代价 —— AI 生成消耗积分、手动新建不消耗积分。 */
+              <div className="p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">还没有内容，从哪开始？</p>
+                <button
+                  type="button"
+                  data-testid="script-empty-ai"
+                  disabled={generating}
+                  onClick={() => setGenDialogOpen(true)}
+                  className="w-full rounded-lg border border-primary/40 bg-primary/5 p-3 text-left transition-colors hover:border-primary disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-semibold text-primary">
+                    <Wand2 className="h-3.5 w-3.5" /> AI 生成剧本
+                  </span>
+                  <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                    {/* [v258] 卡片里空间够，直接写清楚口径，不用小胶囊 */}
+                    按集拆成幕和正文 · 约 {CREDIT_APPROX.scriptPerEpisode} 积分/集
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="script-empty-manual"
+                  onClick={addEpisode}
+                  className="w-full rounded-lg border border-border p-3 text-left transition-colors hover:border-primary/60"
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-semibold">
+                    <Plus className="h-3.5 w-3.5" /> 手动新建一集
+                  </span>
+                  <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                    自己写 · 不消耗积分
+                  </span>
+                </button>
+                <div className="pt-1">
+                  <AskAssistantChip
+                    className="w-full justify-start"
+                    label="「帮我想个开头」"
+                    text="我这个短剧项目还没有剧本内容。帮我出个开场：题材、主角设定，以及前 3 幕的大致走向。"
+                  />
+                </div>
               </div>
             ) : (
               episodes.map((ep, idx) => {
@@ -858,7 +901,17 @@ export const ScriptEditPage: React.FC = () => {
                         )}
                         {expandAllState !== null
                           ? `生成中 ${expandAllState.done}/${expandAllState.total}`
-                          : '一键生成全部角色描述'}
+                          : (
+                            <>
+                              一键生成全部角色描述
+                              {/* [v258] 2 积分/角色（points_transactions 137 笔全是 2，固定价）
+                                  → 总价 = 当前角色数 × 2，可精确显示，不用「约」。
+                                  0 个角色时按钮本来就是 disabled，不显示标签免得出现「0」。 */}
+                              {allCharacters.length > 0 && (
+                                <CostTag credits={allCharacters.length * CREDIT_UNIT.characterDesc} />
+                              )}
+                            </>
+                          )}
                       </Button>
                     </div>
                   </div>

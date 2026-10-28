@@ -23,7 +23,7 @@ export const TaskCenterSidebar: React.FC<{
     /* [v194-UI] 任务4 配套：布局已从「页面级滚动」改为「视口锁死 + main 独立滚动」，
        顶栏不再 sticky（它就是 flex 首行，恒定在顶）。此处去掉 `sticky top-16 self-start`
        （sticky 已无滚动容器可粘），高度仍为「视口 - 顶栏 4rem」。 */
-    <aside className="hidden h-[calc(100vh-4rem)] w-72 shrink-0 p-3 xl:flex">
+    <aside className="hidden h-[calc(100vh-var(--app-header-h,4rem))] w-72 shrink-0 p-3 xl:flex">
       <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border border-sidebar-border bg-sidebar shadow-card">
         <div className="flex shrink-0 items-center gap-2 border-b border-sidebar-border px-4 py-3">
           <ListTodo className="h-4 w-4 shrink-0 text-primary" />

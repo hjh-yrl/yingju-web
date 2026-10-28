@@ -1074,7 +1074,7 @@ export const AssetsPage: React.FC = () => {
 
   return (
     <>
-    <div className="flex flex-col gap-4 p-4 md:p-6 lg:h-[calc(100vh-4rem)] lg:flex-row lg:overflow-hidden">
+    <div className="flex flex-col gap-4 p-4 md:p-6 lg:h-[calc(100vh-var(--app-header-h,4rem))] lg:flex-row lg:overflow-hidden">
       {/* [v73m] 左侧资产导航始终显示（工作台模式也保持原样） */}
       <aside data-testid="asset-nav" className="hidden w-56 shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card lg:flex">
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2.5">

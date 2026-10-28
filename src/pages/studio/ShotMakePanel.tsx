@@ -31,6 +31,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner';
 import { AssetPickerDialog } from '@/components/assets/AssetPickerDialog';
 import { ChannelBusyBanner } from '@/components/common/ChannelBusyBanner';
+/* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
+import { CostTag, videoUnit } from '@/components/common/CostTag';
 import { FloatBtn, FloatLabel } from '@/components/common/FloatBtn';
 import { readGlobalChatModel } from '@/components/common/GlobalModelSelect';
 /* [v222] 参考视频工作台（全屏选片 + 时间轴裁剪） */
@@ -50,6 +52,9 @@ import { refreshTasksNow } from '@/hooks/useTaskCenter';
 import { handleGenerateError } from '@/lib/apiError';
 import { pickDefaultModel } from '@/lib/modelDefaults';
 import { runtimeConfig } from '@/lib/runtimeConfig';
+/* [v267] 模式 × 模型能力判定抽到共用模块（跳舞复刻弹窗也要用同一套口径），
+   见 `@/lib/videoModes`。这里只保留本页特有的「下拉排序 / 自动回落」逻辑。 */
+import { isI2vCode, isR2vCode, isTextOnlyVideoCode, modelSupportsMode, type VideoGenMode } from '@/lib/videoModes';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import { ASPECT_CLASS } from '@/services/constants';
@@ -96,7 +101,8 @@ const RESOLUTIONS = ['480P', '720P', '1080P'];
 /* [v132] 视频生成模式：不同模式过滤不同模型族，控制参考图显隐
    [v225] 新增 video_replica「视频复刻」：选中时右侧出现「视频时长」填写（不填不让提交），
    并隐藏「分镜镜头」面板与首/尾帧取景框（这两块对复刻没有意义）。 */
-type VideoGenMode = 'text2video' | 'image2video_first' | 'image2video_firstlast' | 'reference2video' | 'video_replica';
+/* [v267] 模式 × 模型能力判定抽到共用模块（跳舞复刻弹窗也要用同一套口径），
+   见 `@/lib/videoModes`。这里只保留本页特有的「下拉排序 / 自动回落」逻辑。 */
 const GEN_MODES: { value: VideoGenMode; label: string }[] = [
   { value: 'text2video', label: '文生视频' },
   { value: 'image2video_first', label: '图生视频-基于首帧' },
@@ -115,17 +121,28 @@ const GEN_MODES: { value: VideoGenMode; label: string }[] = [
        否则刚恢复的值会被默认逻辑立刻盖掉——这正是本需求过去反复失效的原因。 */
 type VideoGenParams = {
   aspectRatio?: string; resolution?: string; mode?: VideoGenMode; model?: string; replicaDuration?: string;
+  /* [v262] 留存该分辨率时**项目本身**的分辨率。
+     用途：项目分辨率在项目设置里被改过（如 720P → 480P）时，使旧留存值作废。
+     没有这一条，「制作页按 720P 下单、多扣 120 积分」会从「改项目设置」这个入口复发。 */
+  baseResolution?: string;
 };
-const VIDEO_PARAMS_LS_KEY = 'yingju:videoGenParams';
+/* [v262] 🔴 留存值按**项目隔离**：`yingju:videoGenParams:<projectId>`。
+   原先是全局单键，两个后果：
+     ① 在 720P 项目里选过 720P，再进 480P 项目，初值仍取到全局留存的 720P
+        （且初值兜底写死 '720P'，项目分辨率根本没参与），于是每条静默多扣 120 积分；
+     ② 同类问题还有比例：9:16 的项目会继承别的项目存下的 16:9。
+   旧全局键 `yingju:videoGenParams` **不再读取**（读它等于把 bug 带回来）；
+   首次进入 = 回到「跟随项目」，符合本特性「首次进入零回归」的口径。 */
+const VIDEO_PARAMS_LS_KEY = (projectId: string) => `yingju:videoGenParams:${projectId}`;
 /* 读一次（首渲染同步取值，避免「先默认后恢复」的闪烁与竞态） */
-const readVideoGenParams = (): VideoGenParams => {
+const readVideoGenParams = (projectId: string): VideoGenParams => {
   try {
-    const raw = localStorage.getItem(VIDEO_PARAMS_LS_KEY);
+    const raw = localStorage.getItem(VIDEO_PARAMS_LS_KEY(projectId));
     return raw ? (JSON.parse(raw) as VideoGenParams) : {};
   } catch { return {}; }
 };
-const saveVideoGenParams = (p: VideoGenParams) => {
-  try { localStorage.setItem(VIDEO_PARAMS_LS_KEY, JSON.stringify(p)); } catch { /* 隐私模式等：忽略 */ }
+const saveVideoGenParams = (projectId: string, p: VideoGenParams) => {
+  try { localStorage.setItem(VIDEO_PARAMS_LS_KEY(projectId), JSON.stringify(p)); } catch { /* 隐私模式等：忽略 */ }
 };
 
 /* [v129] 视频模型「模态 × 参考图」互斥 —— 口径对齐后端 ShotGenService 的提交前校验。
@@ -139,20 +156,9 @@ const saveVideoGenParams = (p: VideoGenParams) => {
      · 选了 t2v 等文生模型 → 无需参考图即可提交（后端本就不要求）。
    于是下拉的置灰也对称化：无参考图时参考图类模型同样置灰（不再是「只提示不置灰」），
    与提交门槛完全一致，用户看到能选的就是真能提交的。 */
-const isR2vCode = (code: string) => {
-  const c = (code || '').toLowerCase();
-  return c.includes('-r2v') || c.startsWith('r2v');
-};
-const isI2vCode = (code: string) => {
-  const c = (code || '').toLowerCase();
-  return c.includes('-i2v') || c.startsWith('i2v');
-};
+/* [v267] `isR2vCode` / `isI2vCode` / `isTextOnlyVideoCode` 已上移到 `@/lib/videoModes`（弹窗共用） */
 /* 参考图类模型（需要参考图才可提交）：参考生视频 r2v + 首帧图生 i2v */
 const isRefVideoCode = (code: string) => isR2vCode(code) || isI2vCode(code);
-const isTextOnlyVideoCode = (code: string) => {
-  const c = (code || '').toLowerCase();
-  return c.includes('-t2v') || c.includes('video-edit');
-};
 const videoModelConflict = (code: string, hasRef: boolean) => {
   if (hasRef && isTextOnlyVideoCode(code)) return '不接受参考图';
   if (!hasRef && isRefVideoCode(code)) return '需先添加参考图';
@@ -162,42 +168,8 @@ const videoModelConflict = (code: string, hasRef: boolean) => {
 const isVideoModelReady = (code: string, hasRef: boolean) =>
   !!code && videoModelConflict(code, hasRef) === '';
 
-/* [v151] 视频子类型（工作模式）多选解析 + 匹配：与后端 ShotGenService.hasSubType 口径一致。
-   DB 存逗号分隔（如 Seedance = `image2video,image2video_firstlast,reference2video`），
-   单值老数据天然兼容。 */
-const parseSubTypes = (v?: string | null): string[] =>
-  (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-const hasSubType = (v: string | null | undefined, want: string): boolean =>
-  parseSubTypes(v).includes(want);
-/* [v151] 某个模型是否可用于指定生成模式（DB 子类型优先，无配置则回退 code 后缀）。
-   抽成共用函数，避免「生成模式下拉置灰」与「模型列表过滤」两处口径漂移。 */
-const modelSupportsMode = (
-  m: { code: string; videoSubType?: string | null },
-  mode: 'text2video' | 'image2video_first' | 'image2video_firstlast' | 'reference2video' | 'video_replica',
-): boolean => {
-  /* [v225] 视频复刻：先放行所有视频模型（不按 videoSubType 过滤），保证用户现在就能选；
-     后台的「视频复刻」子类型仅作标记展示（未来要「只勾了才可选」再收紧这里）。
-     [v226] 用户要求：视频复刻同样按后台勾选的 videoSubType 过滤 —— 只有后台给模型勾了「视频复刻」
-     工作模式，它才出现在视频复刻的模型下拉里（不再是放行所有）。 */
-  const parts = parseSubTypes(m.videoSubType);
-  if (parts.length > 0) {
-    switch (mode) {
-      case 'text2video': return parts.includes('text2video');
-      case 'image2video_first': return parts.includes('image2video');
-      case 'image2video_firstlast': return parts.includes('image2video_firstlast');
-      case 'reference2video': return parts.includes('reference2video');
-      case 'video_replica': return parts.includes('video_replica');
-    }
-  }
-  /* 兜底：老数据无 videoSubType 时按 code 后缀（首尾帧/视频复刻无后缀可依据 → 不放行） */
-  switch (mode) {
-    case 'text2video': return isTextOnlyVideoCode(m.code);
-    case 'image2video_first': return isI2vCode(m.code) && !isR2vCode(m.code);
-    case 'image2video_firstlast': return false;
-    case 'reference2video': return isR2vCode(m.code);
-    case 'video_replica': return false;
-  }
-};
+/* [v267] `parseSubTypes` / `hasSubType` / `modelSupportsMode` 已上移到 `@/lib/videoModes`
+   （跳舞复刻弹窗要在弹窗内直接下单生成视频，必须与这里同一套「哪个模型支持哪个模式」口径）。 */
 /* 下拉展示顺序：参考图类模型在前（其中 r2v 优先于 i2v，因为 r2v 才是本次的主模态）
    → 真实渠道在前（演示渠道 demo/mock 垫底）→ code 字典序。
    与参考图状态无关，保持列表稳定（用户加/删参考图时顺序不跳动）。 */
@@ -334,12 +306,16 @@ const FrameSlotBox: React.FC<{
 export const ShotMakePanel: React.FC<{
   projectId: string;
   aspectRatio: string;
+  /* [v262] 项目分辨率。用户没在制作页显式改过时，分辨率必须跟项目走。
+     此前本组件只接了 aspectRatio，分辨率初值硬回落到 '720P' →
+     480P 的项目进去默认按 720P 下单，每条静默多扣 120 积分（300 − 180）。 */
+  videoResolution?: string;
   episodes: Episode[];
   shots: Shot[];
   targetShotId?: string | null;
   onBack: () => void;
   onChanged?: () => void;
-}> = ({ projectId, aspectRatio: projectAspect, episodes, shots, targetShotId, onBack, onChanged }) => {
+}> = ({ projectId, aspectRatio: projectAspect, videoResolution: projectResolution, episodes, shots, targetShotId, onBack, onChanged }) => {
   const { applyBalance } = useApp();
 
   /* 树选中态（初始按 targetShotId 定位） */
@@ -349,14 +325,30 @@ export const ShotMakePanel: React.FC<{
 
   /* 生成参数
      [v235] 5 个参数（比例/分辨率/生成模式/视频时长/模型）初值优先取**上次留存值**，
-     取不到才回落到各自原默认（projectAspect / 720P / reference2video / '' / ''）。 */
-  const savedParams = useMemo(readVideoGenParams, []);
+     取不到才回落到各自原默认（projectAspect / 项目分辨率 / reference2video / '' / ''）。
+     [v262] 留存值改为**按项目**读取（见 VIDEO_PARAMS_LS_KEY）。 */
+  const savedParams = useMemo(() => readVideoGenParams(projectId), [projectId]);
   const [aspect, setAspect] = useState(savedParams.aspectRatio || projectAspect || '9:16');
-  const [resolution, setResolution] = useState(savedParams.resolution || '720P');
+  /* [v262] 分辨率优先级：本项目留存值（且留存时项目分辨率没变过）> 项目分辨率 > '720P'。
+     🔴 这里只管「默认值」；用户改了下拉就是显式覆盖，后端 `pick(req.resolution(), project…)`
+     会照覆盖值下单、也照覆盖值扣费——语义与改之前一致，唯一变化是默认不再写死 720P。 */
+  const [resolution, setResolution] = useState(() => {
+    const projRes = projectResolution || '720P';
+    const savedRes = savedParams.resolution;
+    const savedValid = !!savedRes && RESOLUTIONS.includes(savedRes)
+      && savedParams.baseResolution === projRes;   /* 项目设置改过 → 留存值作废 */
+    return savedValid ? savedRes! : projRes;
+  });
   const [genMode, setGenMode] = useState<VideoGenMode>(savedParams.mode || 'reference2video');
   /* [v225] 视频复刻专用时长（秒）：空 = 不让提交；填了原样透传给后端 parameters.duration
      [v235] 同样纳入留存（用户点名的 5 个参数之一） */
   const [replicaDuration, setReplicaDuration] = useState(savedParams.replicaDuration || '');
+  /* [v267] 用户本次会话里**手动改过生成模式**的分镜 id 集合。
+     用途：分镜自身声明了 video_replica 时我们会把模式顶上去（见下方「分镜声明的模式」effect），
+     但用户主动改成别的模式后不能被再次顶回 —— 否则「改一次就被弹回去」比不改还难受。 */
+  const modeTouchedRef = useRef<Set<string>>(new Set());
+  /* [v267] 已经按分镜声明应用过模式的 shotId（每个分镜只应用一次，避免每次渲染都重置） */
+  const shotModeAppliedRef = useRef<string>('');
   const [model, setModel] = useState('');
   const [videoModels, setVideoModels] = useState<{ code: string; name: string; simulated?: boolean; tag?: string; videoSubType?: string | null }[]>([]);
   const [videoModelsRaw, setVideoModelsRaw] = useState<CatalogModel[]>([]);
@@ -504,6 +496,28 @@ export const ShotMakePanel: React.FC<{
     const override = selectedShotId ? shotOverride[selectedShotId] : undefined;
     return override ? { ...selectedShot, ...override } : selectedShot;
   }, [selectedShot, shotOverride, selectedShotId]);
+
+  /* [v267] 🔴 分镜**自身**声明的生成模式优先于 localStorage 留存值。
+     用户原话：「你自动创建完之后的模式是参考生视频，这不对，应该是视频复刻，并自动填写时长」。
+     根因：后端跳舞复刻建分镜时已写 `generation_params={"mode":"video_replica"}`（见
+     NarrationService.commitDance），但本面板的模式/时长初值**只读 localStorage**
+     （`readVideoGenParams`），分镜自己的 generationParams 从来没被读过 → 打开就是参考生视频、
+     复刻时长空着，用户还得手改。
+     口径（刻意收窄，保证零回归）：
+       · 只在分镜**自己声明 video_replica** 时才顶模式，其它模式一律不碰；
+       · 时长取分镜自身的 duration_sec（commitDance 已按参考视频真实时长落库）；
+       · 同一次会话里用户手动改过模式 → 尊重用户，不再顶回。 */
+  useEffect(() => {
+    const sid = mergedShot?.id;
+    if (!sid) return;
+    if (mergedShot?.generationParams?.mode !== 'video_replica') return;
+    if (modeTouchedRef.current.has(sid)) return;
+    if (shotModeAppliedRef.current === sid) return;
+    shotModeAppliedRef.current = sid;
+    setGenMode('video_replica');
+    const sec = Number(mergedShot.durationSec) || 0;
+    setReplicaDuration(sec > 0 ? String(Math.round(sec * 10) / 10) : '');
+  }, [mergedShot?.id, mergedShot?.generationParams?.mode, mergedShot?.durationSec]);
   const generatingCount = useMemo(() => shots.filter((s) => s.videoStatus === 'generating').length, [shots]);
   const currentModelSimulated = videoModelsRaw.some((m) => m.code === model && m.simulated);
   const selectedShotHistory = useMemo(
@@ -1420,7 +1434,7 @@ export const ShotMakePanel: React.FC<{
         /* [v235] 🔴 用户留存值优先：只在「用户上次选过的模型仍然可用」时才用它，
            否则才走后台默认/兜底。这样「改完模型 → 刷新/重进」模型不再变回默认；
            模型被后台下架/换了模式导致不可用时，也不会卡死（自动退回可用模型）。 */
-        const saved = readVideoGenParams();
+        const saved = readVideoGenParams(projectId);
         const savedUsable = !!saved.model && list.some((m) => m.code === saved.model);
         setModel(savedUsable ? saved.model! : (defUsable ? catalogDef!.code : (firstR2v?.code ?? firstI2v?.code ?? list[0]?.code ?? '')));
         const chats = r.models.filter((m) => m.type === 'chat' || m.type === 'llm' || m.type === 'completion')
@@ -1480,25 +1494,28 @@ export const ShotMakePanel: React.FC<{
      否则「重新进制作页又变回去」这个 bug 会复发。只有从来没存过（首次使用）才跟随项目。 */
   useEffect(() => {
     if (!projectAspect) return;
-    if (readVideoGenParams().aspectRatio) return;   /* 有留存 → 不覆盖 */
+    if (readVideoGenParams(projectId).aspectRatio) return;   /* 有留存 → 不覆盖 */
     setAspect(projectAspect);
-  }, [projectAspect]);
+  }, [projectAspect, projectId]);
 
   /* [v235] 参数留存：比例/分辨率/生成模式/视频时长/模型 任一变化 → 静默写入 localStorage。
      不弹提示（用户要求），刷新/重进制作页时由上面各 useState 初值还原。
      · model 为空时不写：避免「模型列表尚未加载完」把已留存的模型冲成空串。
-     · genMode 固定写入：模式是用户主动选的，必须记住。 */
+     · genMode 固定写入：模式是用户主动选的，必须记住。
+     [v262] 键按项目隔离；同时记下 `baseResolution`（留此时的**项目**分辨率），
+     供下次读取时判断「项目设置是否已改过、这份留存还作不作数」。 */
   useEffect(() => {
     if (!model) return;
-    saveVideoGenParams({
+    saveVideoGenParams(projectId, {
       aspectRatio: aspect,
       resolution,
       mode: genMode,
       model,
       /* 视频复刻时长只在复刻模式下有意义，其它模式不记，避免脏值回填 */
       replicaDuration: genMode === 'video_replica' ? replicaDuration : '',
+      baseResolution: projectResolution || '720P',
     });
-  }, [aspect, resolution, genMode, model, replicaDuration]);
+  }, [projectId, aspect, resolution, genMode, model, replicaDuration, projectResolution]);
 
   /* 历史加载 */
   const reloadVideoHistory = useCallback(async () => {
@@ -2665,7 +2682,7 @@ export const ShotMakePanel: React.FC<{
                 <SelectContent>{ASPECTS.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}</SelectContent>
               </Select>
               <Select value={resolution} onValueChange={setResolution}>
-                <SelectTrigger className="h-8 w-[136px] gap-1.5 rounded-full border-border bg-card px-3 text-xs">
+                <SelectTrigger data-testid="shot-resolution-select" className="h-8 w-[136px] gap-1.5 rounded-full border-border bg-card px-3 text-xs">
                   <span className="shrink-0 text-muted-foreground">分辨率</span>
                   <SelectValue />
                 </SelectTrigger>
@@ -2687,7 +2704,11 @@ export const ShotMakePanel: React.FC<{
               {/* [v132] 视频生成模式：切换文生/图生(首帧)/图生(首尾帧)/参考生，不同模式过滤不同模型族
                   [v152] 加 data-testid：面板内还有「LLM 模型」「视频模型」等多个 Select，
                   没有稳定标识时 E2E 无法定位（role=combobox 会命中第一个）。 */}
-              <Select value={genMode} onValueChange={(v) => setGenMode(v as VideoGenMode)}>
+              {/* [v267] 用户手动改模式 → 记下「这个分镜用户自己选过」，不再被分镜声明值顶回 */}
+              <Select value={genMode} onValueChange={(v) => {
+                if (mergedShot?.id) modeTouchedRef.current.add(mergedShot.id);
+                setGenMode(v as VideoGenMode);
+              }}>
                 <SelectTrigger data-testid="gen-mode-select"
                   className="h-8 w-[180px] gap-1.5 rounded-full border-border bg-card px-3 text-xs">
                   <span className="shrink-0 text-muted-foreground">生成模式</span>
@@ -2723,7 +2744,7 @@ export const ShotMakePanel: React.FC<{
                 </div>
               )}
               <Select value={model} onValueChange={setModel}>
-                <SelectTrigger className="h-8 min-w-[240px] max-w-[320px] gap-1.5 rounded-full border-border bg-card px-3 text-xs">
+                <SelectTrigger data-testid="video-model-select" className="h-8 min-w-[240px] max-w-[320px] gap-1.5 rounded-full border-border bg-card px-3 text-xs">
                   <span className="shrink-0 text-muted-foreground">模型</span>
                   <SelectValue />
                 </SelectTrigger>
@@ -2756,6 +2777,16 @@ export const ShotMakePanel: React.FC<{
                   || (genMode === 'video_replica' && !replicaDuration.trim())}>
                 {mergedShot?.videoStatus === 'generating' ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Play className="h-3.5 w-3.5 mr-1" />}
                 {mergedShot?.videoStatus === 'generating' ? '生成中…' : '任务提交'}
+                {/* [v258] 视频是大头，且**跟着上面那个分辨率下拉实时变**：
+                    480P = 180 / 条、720P = 300 / 条（points_transactions 实测，差 0.6 倍，
+                    与 billing_configs.resolution_multipliers 一致）。改下拉数字就变，不用解释。 */}
+                {mergedShot?.videoStatus !== 'generating' && (
+                  <CostTag
+                    credits={videoUnit(resolution)}
+                    suffix="/条"
+                    hint={`${resolution} 视频 ${videoUnit(resolution)} 积分/条${resolution === '480P' ? '（比 720P 省 40%）' : ''}`}
+                  />
+                )}
               </Button>
               <Button variant="outline" size="sm" className="h-8 rounded-full" onClick={() => setParamsOpen((v) => !v)}>
                 {paramsOpen ? <ChevronUp className="h-3.5 w-3.5 mr-1" /> : <ChevronDown className="h-3.5 w-3.5 mr-1" />}

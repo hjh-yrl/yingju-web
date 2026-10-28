@@ -2,6 +2,8 @@
 
 import {
   Boxes,
+  ChevronDown,
+  Clapperboard,
   Clock,
   FileText,
   Film,
@@ -19,6 +21,8 @@ import { toast } from 'sonner';
 import { VideoReverseDialog } from '@/components/scripts/VideoReverseDialog';
 /* [v237] 口播视频生成入口（位于「导入视频」左侧） */
 import { NarrationDialog } from '@/components/scripts/NarrationDialog';
+/* [v263] 跳舞复刻弹窗（入口在「口播视频生成」左侧） */
+import { DanceReplicaDialog } from '@/components/scripts/DanceReplicaDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,6 +49,10 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useApp } from '@/contexts/AppContext';
+/* [v257] 空状态里的「问 AI 助手」示例问题（点一下直接发给右下角助手） */
+import { AskAssistantChip } from '@/components/common/AskAssistant';
+/* [v260] 项目进度判据（与顶部步骤条、项目总览共用同一份） */
+import { progressSummary } from '@/lib/projectProgress';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import type { Project, VisualStyle } from '@/types';
@@ -56,31 +64,47 @@ const statusMap: Record<Project['status'], { label: string; cls: string }> = {
 };
 
 /* [v181][bugfix] 项目进度推导：**与项目详情页（StudioPage）的 4 个节点完全同口径**。
-   节点 = 剧本管理 / 资产管理 / 分镜管理 / 合成导出（即顶部导航的 4 个入口），
-   每个节点**满足其完成判据才算 1 个进度**（0~4）。
-   判据与 StudioPage 的 done{} 一一对应，保证「卡片显示的进度」与「点进去看到的状态」一致：
-     剧本   → 已生成幕（StudioPage 用 episodes>0，此处用后端 sceneCount>0，同生共死）
-     资产   → 至少一个资产已出图完成（status='done'）
-     分镜   → 已拆出分镜（shotCount>0）
-     合成导出 → 已导出完成（exportProgress>=100）
-   原先读死字段 p.currentNode（后端建项目写死 'script' 后再无更新）→ 卡片恒显示「剧本 1/8」；
-   且分母写死 8 为早期 8 步流水线遗留，与现在的 4 节点界面对不上（用户报的 bug）。 */
-const PROGRESS_STAGES = ['剧本', '资产', '分镜', '合成导出'] as const;
+   [v260] 判据已统一收口到 `lib/projectProgress.ts`（deriveStages / progressSummary）——
+   顶部步骤条、项目总览、这张卡片三处都调同一份，避免各写一份后互相漂移
+   （历史上就出现过「卡片显示剧本 1/8、点进去完全对不上」）。 */
 
-function deriveProgress(p: Project): { label: string; done: number; total: number } {
-  const total = PROGRESS_STAGES.length;
-  const assets = Array.isArray(p.assets) ? p.assets : [];
-  const steps = [
-    (p.sceneCount ?? 0) > 0,                        // 剧本：已生成幕
-    assets.some((a) => a.status === 'done'),        // 资产：已有出图完成的资产
-    (p.shotCount ?? 0) > 0,                         // 分镜：已拆出分镜
-    (p.exportProgress ?? 0) >= 100,                 // 合成导出：已导出完成
-  ];
-  const done = steps.filter(Boolean).length;
-  const firstUndone = steps.findIndex((v) => !v);
-  const label = firstUndone === -1 ? '全部完成' : PROGRESS_STAGES[firstUndone];
-  return { label, done, total };
-}
+
+/* [v257] 新建项目模板：新用户的第一道门槛不是「找不到按钮」，而是「6 个字段不知道怎么选」
+   （总集数填几？要不要剧本？480P 还是 720P？）。
+   预设 = 把这些默认值打包成一个说得清的选项；needScript 仍是每张卡的真实落库字段，
+   不是假开关 —— 选「口播短片」建出来的项目就是 needScript=false，顶部不出现「剧本管理」。
+
+   🔴 代价只写绝对真实的信息（billing_configs 实测）：
+      480P 的 resolution_multiplier = 0.6，720P = 1.0 → 480P 确实省 40%；
+      AI 生成按 token 实扣（script 1.2 / storyboard 1.2 / video 3.0 × token_to_credit），
+      **没有固定单价** → 所以一律写「消耗积分」，绝不写「约 X 积分」这种会骗人的假数字。 */
+type PresetKey = 'drama' | 'narration' | 'custom';
+
+const PRESETS: Array<{
+  key: Exclude<PresetKey, 'custom'>;
+  title: string;
+  /** 两行说明：第一行是「选了会得到什么配置」，第二行是「流程会怎样」 */
+  desc: [string, string];
+  episodes: number;
+  needScript: boolean;
+  recommended?: boolean;
+}> = [
+  {
+    key: 'drama',
+    title: 'AI 短剧',
+    desc: ['3 集 · 竖屏 9:16', '先写剧本，再拆分镜'],
+    episodes: 3,
+    needScript: true,
+    recommended: true,
+  },
+  {
+    key: 'narration',
+    title: '口播短片',
+    desc: ['1 集 · 竖屏 9:16', '跳过剧本，直接搭分镜'],
+    episodes: 1,
+    needScript: false,
+  },
+];
 
 export const DashboardPage: React.FC = () => {
   const { projects, currentUser, createProject, deleteProject, transactions, refreshProjects } = useApp();
@@ -98,12 +122,28 @@ export const DashboardPage: React.FC = () => {
      直接在分镜里手动搭拍摄脚本 */
   const [needScript, setNeedScript] = useState(true);
   const [systemStyles, setSystemStyles] = useState<VisualStyle[]>([]);
+  /* [v257] 预设模板 + 高级设置折叠：默认 drama 的默认值与改造前**完全一致**
+     （3 集 / 9:16 / 480P / 需要剧本），所以老用户的创建习惯零变化。 */
+  const [preset, setPreset] = useState<PresetKey>('drama');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  /* [v257] 用户开始手动改字段 = 他已经不满足于模板了 → 标记成「自定义」，避免卡片高亮与真实配置不符 */
+  const markCustom = () => setPreset('custom');
   /* [B6] 视频拆解弹窗开关（项目列表页入口） */
   const [reverseOpen, setReverseOpen] = useState(false);
   /* [v164] 从任务中心点「视频拆解」卡片跳回来时带的 taskId（恢复那次拆解的结果） */
   const [reverseTaskId, setReverseTaskId] = useState('');
   /* [v237] 口播视频生成弹窗开关（与「导入视频」并列，位于其左侧） */
   const [narrationOpen, setNarrationOpen] = useState(false);
+  /* [v263] 跳舞复刻弹窗开关（位于「口播视频生成」左侧） */
+  const [danceOpen, setDanceOpen] = useState(false);
+
+  /* [v259][bugfix] 进入列表页时刷新一次项目数据。
+     卡片上的「当前进度 x/4」是拿 project.assets / shotCount 推导的，而资产库、分镜管理、
+     剧本页的写操作**都不会通知这层全局缓存** → 不刷新就只能看到「上一次进这个页面时」的旧进度
+     （用户在项目内页已经踩过同一个坑，这里一并处理，避免同一个根因在列表页复现）。 */
+  useEffect(() => {
+    void refreshProjects();
+  }, [refreshProjects]);
 
   /* [v164] 任务卡点击 → `/dashboard?reverseTask=<id>`：打开拆解弹窗并恢复结果。
      处理完立即清掉参数，避免用户手动关窗后又被弹出来。 */
@@ -170,6 +210,24 @@ export const DashboardPage: React.FC = () => {
 
   const myProjects = projects.filter((p) => p.ownerId === currentUser?.id);
 
+  /* [v257] 选中模板 → 一次性把 4 个字段填好并收起高级设置（用户不用再答那 4 道题）。
+     选「自定义」不清空已填值，只是把高级设置展开让用户自己改。 */
+  const applyPreset = (k: PresetKey) => {
+    setPreset(k);
+    setAdvancedOpen(k === 'custom');
+    if (k === 'drama') {
+      setEpisodes(3);
+      setAspectRatio('9:16');
+      setResolution('480P');
+      setNeedScript(true);
+    } else if (k === 'narration') {
+      setEpisodes(1);
+      setAspectRatio('9:16');
+      setResolution('480P');
+      setNeedScript(false);
+    }
+  };
+
   const handleCreate = async () => {
     if (!name.trim()) return;
     /* [v116] 新建项目：不再传剧集类型（删字段），传 名称/集数/画幅
@@ -193,6 +251,9 @@ export const DashboardPage: React.FC = () => {
     setStyleId('');
     /* [v211] 下次打开恢复默认「需要剧本」 */
     setNeedScript(true);
+    /* [v257] 模板与折叠状态也一起复位，避免上次选了「口播」下次打开还停在口播 */
+    setPreset('drama');
+    setAdvancedOpen(false);
     navigate(`/project/${id}`);
   };
 
@@ -204,6 +265,10 @@ export const DashboardPage: React.FC = () => {
           <h1 className="text-2xl font-bold text-balance">项目列表</h1>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {/* [v263] 跳舞复刻：位于「口播视频生成」**左侧**（用户指定位置）→ 弹窗 */}
+          <Button variant="outline" data-testid="dashboard-dance-replica" onClick={() => setDanceOpen(true)}>
+            <Clapperboard className="h-4 w-4 mr-2" /> 舞蹈复刻
+          </Button>
           {/* [v237] 口播视频生成：位于「导入视频」**左侧**（用户指定位置） */}
           <Button variant="outline" data-testid="dashboard-narration" onClick={() => setNarrationOpen(true)}>
             <Mic className="h-4 w-4 mr-2" /> 口播视频生成
@@ -221,8 +286,11 @@ export const DashboardPage: React.FC = () => {
           <DialogContent className="max-w-[calc(100%-2rem)] md:max-w-lg">
             <DialogHeader>
               <DialogTitle>新建创作项目</DialogTitle>
+              {/* [v257] 明确告诉用户「不用纠结」——新用户看到 6 个字段会以为都要想清楚 */}
+              <DialogDescription>选一个模板就行，这些设置创建后随时能改</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
+              {/* [v257] 全弹窗唯一必填项 */}
               <div className="space-y-2">
                 <Label htmlFor="project-name">项目名称</Label>
                 <Input
@@ -230,131 +298,210 @@ export const DashboardPage: React.FC = () => {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="例如：都市逆袭：豪门弃少"
+                  autoFocus
                 />
               </div>
-              {/* v68: 总集数由下拉框改为数字输入框
-                  [v181] 不再限死最高 99 集：去掉 max 钳制，集数由用户自己定，仅保底 ≥1 */}
+
+              {/* [v257] 模板：把「集数/比例/分辨率/要不要剧本」4 个决策收敛成 1 个选择 */}
               <div className="space-y-2">
-                <Label htmlFor="project-episodes">总集数</Label>
-                <Input
-                  id="project-episodes"
-                  type="number"
-                  min={1}
-                  value={episodes}
-                  onChange={(e) => {
-                    const v = Math.max(1, Number(e.target.value) || 1);
-                    setEpisodes(v);
-                  }}
-                />
-                <p className="text-xs text-muted-foreground">作为剧本生成与全剧结构的总量</p>
-              </div>
-              {/* [v116] 新建时选择视觉风格（替代原「剧集类型」字段；创建后自动绑定到项目） */}
-              <div className="space-y-2">
-                <Label>风格</Label>
-                {systemStyles.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">系统风格库暂无风格，创建后可在顶栏「视觉风格」中设置</p>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2">
-                    {systemStyles.map((s) => (
+                <Label>从哪开始</Label>
+                <div className="grid grid-cols-3 gap-2" data-testid="create-presets">
+                  {PRESETS.map((p) => {
+                    const active = preset === p.key;
+                    return (
                       <button
-                        key={s.id}
+                        key={p.key}
                         type="button"
-                        data-testid={`create-style-${s.id}`}
-                        onClick={() => setStyleId(s.id)}
-                        title={s.definition || '（未填写风格定义）'}
+                        data-testid={`create-preset-${p.key}`}
+                        data-active={active ? '1' : '0'}
+                        onClick={() => applyPreset(p.key)}
                         className={cn(
-                          'relative block aspect-[9/16] w-full overflow-hidden rounded-lg border-2 transition-all',
-                          styleId === s.id ? 'border-primary shadow-card' : 'border-transparent hover:border-primary/40',
+                          'relative flex flex-col items-start gap-1 rounded-lg border-2 p-2.5 text-left transition-all',
+                          active ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40',
                         )}
                       >
-                        {s.imageUrl ? (
-                          <img src={s.imageUrl} alt={s.name} className="h-full w-full object-cover" />
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/15 via-muted to-primary/5 text-[10px] text-primary/60">
-                            {s.name}
-                          </span>
-                        )}
-                        <span className="absolute left-1 top-1 max-w-[calc(100%-0.5rem)] truncate rounded bg-black/55 px-1.5 py-[2px] text-[11px] font-medium leading-tight text-white">
-                          {s.name}
-                        </span>
-                        {styleId === s.id ? (
-                          <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className="h-2.5 w-2.5"><path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                        {p.recommended ? (
+                          <span className="absolute -top-2 right-1.5 rounded-full bg-primary px-1.5 py-[1px] text-[10px] font-medium text-primary-foreground">
+                            推荐
                           </span>
                         ) : null}
+                        <span className={cn('text-sm font-semibold', active ? 'text-primary' : 'text-foreground')}>{p.title}</span>
+                        <span className="text-[11px] leading-snug text-muted-foreground">{p.desc[0]}</span>
+                        <span className="text-[11px] leading-snug text-muted-foreground">{p.desc[1]}</span>
                       </button>
-                    ))}
+                    );
+                  })}
+                  <button
+                    type="button"
+                    data-testid="create-preset-custom"
+                    data-active={preset === 'custom' ? '1' : '0'}
+                    onClick={() => applyPreset('custom')}
+                    className={cn(
+                      'relative flex flex-col items-start gap-1 rounded-lg border-2 p-2.5 text-left transition-all',
+                      preset === 'custom' ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40',
+                    )}
+                  >
+                    <span className={cn('text-sm font-semibold', preset === 'custom' ? 'text-primary' : 'text-foreground')}>自定义</span>
+                    <span className="text-[11px] leading-snug text-muted-foreground">自己选集数</span>
+                    <span className="text-[11px] leading-snug text-muted-foreground">比例和分辨率</span>
+                  </button>
+                </div>
+                {/* 选完把「我刚选了什么」摊开写出来，别让用户靠记忆核对 */}
+                <p className="text-xs text-muted-foreground" data-testid="create-preset-summary">
+                  将创建：{episodes} 集 · {aspectRatio} · {resolution} · {needScript ? '需要剧本' : '跳过剧本（直接在分镜里搭）'}
+                </p>
+              </div>
+
+              {/* [v257] 高级设置：原来的 5 个字段全部搬进来，默认收起（新用户看不见就不用答） */}
+              <div className="rounded-lg border border-border">
+                <button
+                  type="button"
+                  data-testid="create-advanced-toggle"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <span>高级设置（集数 / 比例 / 分辨率 / 剧本 / 风格）</span>
+                  <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform', advancedOpen && 'rotate-180')} />
+                </button>
+                {advancedOpen && (
+                  <div className="space-y-4 border-t border-border p-3">
+                    {/* v68: 总集数由下拉框改为数字输入框
+                        [v181] 不再限死最高 99 集：去掉 max 钳制，集数由用户自己定，仅保底 ≥1 */}
+                    <div className="space-y-2">
+                      <Label htmlFor="project-episodes">总集数</Label>
+                      <Input
+                        id="project-episodes"
+                        type="number"
+                        min={1}
+                        value={episodes}
+                        onChange={(e) => {
+                          const v = Math.max(1, Number(e.target.value) || 1);
+                          setEpisodes(v);
+                          markCustom();
+                        }}
+                      />
+                      <p className="text-xs text-muted-foreground">作为剧本生成与全剧结构的总量</p>
+                    </div>
+                    {/* [v211] 是否需要剧本：默认「需要剧本」；选「不需剧本」时下方给出说明。
+                        [v257] 这个字段新用户根本不会答（他不知道剧本和分镜的关系）→ 已收进高级设置，
+                        模板里的「口播短片」就是 needScript=false 的快捷路径。 */}
+                    <div className="space-y-2">
+                      <Label>是否需要剧本</Label>
+                      <div className="flex items-center gap-2">
+                        {[{ v: true, label: '需要剧本' }, { v: false, label: '不需剧本' }].map((o) => (
+                          <button
+                            key={String(o.v)}
+                            type="button"
+                            data-testid={`create-need-script-${o.v ? 'yes' : 'no'}`}
+                            data-active={needScript === o.v ? '1' : '0'}
+                            onClick={() => { setNeedScript(o.v); markCustom(); }}
+                            className={cn(
+                              'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
+                              needScript === o.v
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground',
+                            )}
+                          >
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
+                      {!needScript && (
+                        <p className="text-xs text-muted-foreground" data-testid="create-need-script-hint">
+                          将跳过剧本信息，需手动在分镜视频中搭建拍摄脚本并制作视频。
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <Label>画面比例</Label>
+                      <div className="flex flex-wrap gap-2">
+                        {['9:16', '16:9', '4:3', '3:4', '1:1'].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => { setAspectRatio(r); markCustom(); }}
+                            className={cn(
+                              'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
+                              aspectRatio === r
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground'
+                            )}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {/* [v189] 需求7：新建时即可选视频分辨率，默认 480P
+                        [v257] 补上真实代价：billing_configs 里 480P 倍率 0.6、720P 1.0 → 480P 省 40% */}
+                    <div className="space-y-2">
+                      <Label>视频分辨率</Label>
+                      <div className="flex gap-2">
+                        {[
+                          { v: '480P', hint: '省 40% 积分' },
+                          { v: '720P', hint: '标准' },
+                        ].map((r) => (
+                          <button
+                            key={r.v}
+                            type="button"
+                            data-testid={`create-resolution-${r.v}`}
+                            onClick={() => { setResolution(r.v); markCustom(); }}
+                            className={cn(
+                              'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
+                              resolution === r.v
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground'
+                            )}
+                          >
+                            {r.v}
+                            <span className={cn('ml-1 text-[10px]', resolution === r.v ? 'text-primary-foreground/70' : 'text-muted-foreground/70')}>
+                              {r.hint}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {/* [v116] 新建时选择视觉风格（替代原「剧集类型」字段；创建后自动绑定到项目） */}
+                    <div className="space-y-2">
+                      <Label>风格</Label>
+                      {systemStyles.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">系统风格库暂无风格，创建后可在顶栏「视觉风格」中设置</p>
+                      ) : (
+                        <div className="grid grid-cols-4 gap-2">
+                          {systemStyles.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              data-testid={`create-style-${s.id}`}
+                              onClick={() => setStyleId(s.id)}
+                              title={s.definition || '（未填写风格定义）'}
+                              className={cn(
+                                'relative block aspect-[9/16] w-full overflow-hidden rounded-lg border-2 transition-all',
+                                styleId === s.id ? 'border-primary shadow-card' : 'border-transparent hover:border-primary/40',
+                              )}
+                            >
+                              {s.imageUrl ? (
+                                <img src={s.imageUrl} alt={s.name} className="h-full w-full object-cover" />
+                              ) : (
+                                <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/15 via-muted to-primary/5 text-[10px] text-primary/60">
+                                  {s.name}
+                                </span>
+                              )}
+                              <span className="absolute left-1 top-1 max-w-[calc(100%-0.5rem)] truncate rounded bg-black/55 px-1.5 py-[2px] text-[11px] font-medium leading-tight text-white">
+                                {s.name}
+                              </span>
+                              {styleId === s.id ? (
+                                <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className="h-2.5 w-2.5"><path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <p className="text-xs text-muted-foreground">创建后该风格将绑定到项目，生成资产时自动套用风格提示词</p>
+                    </div>
                   </div>
-                )}
-                <p className="text-xs text-muted-foreground">创建后该风格将绑定到项目，生成资产时自动套用风格提示词</p>
-              </div>
-              <div className="space-y-2">
-                <Label>画面比例</Label>
-                <div className="flex flex-wrap gap-2">
-                  {['9:16', '16:9', '4:3', '3:4', '1:1'].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setAspectRatio(r)}
-                      className={cn(
-                        'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
-                        aspectRatio === r
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground'
-                      )}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {/* [v189] 需求7：新建时即可选视频分辨率，默认 480P（与项目卡片编辑弹窗同款按钮组） */}
-              <div className="space-y-2">
-                <Label>视频分辨率</Label>
-                <div className="flex gap-2">
-                  {['480P', '720P'].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      data-testid={`create-resolution-${r}`}
-                      onClick={() => setResolution(r)}
-                      className={cn(
-                        'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
-                        resolution === r
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground'
-                      )}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {/* [v211] 是否需要剧本：默认「需要剧本」；选「不需剧本」时下方给出说明 */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  {[{ v: true, label: '需要剧本' }, { v: false, label: '不需剧本' }].map((o) => (
-                    <button
-                      key={String(o.v)}
-                      type="button"
-                      data-testid={`create-need-script-${o.v ? 'yes' : 'no'}`}
-                      data-active={needScript === o.v ? '1' : '0'}
-                      onClick={() => setNeedScript(o.v)}
-                      className={cn(
-                        'rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
-                        needScript === o.v
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground',
-                      )}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-                {!needScript && (
-                  <p className="text-xs text-muted-foreground" data-testid="create-need-script-hint">
-                    将跳过剧本信息，需手动在分镜视频中搭建拍摄脚本并制作视频。
-                  </p>
                 )}
               </div>
             </div>
@@ -385,23 +532,60 @@ export const DashboardPage: React.FC = () => {
         open={narrationOpen}
         onOpenChange={setNarrationOpen}
         onCreated={async (pid) => { await refreshProjects(); navigate(`/project/${pid}`); }}
+        /* [v263c] 与「跳舞复刻」互为切换：关一个开另一个 */
+        onSwitchToDance={() => { setNarrationOpen(false); setDanceOpen(true); }}
+      />
+
+      {/* [v263] 跳舞复刻：同样做成弹窗（用户：「算了，做成单独的弹窗吧，不要单独的页面了」）。
+          两者互相「切换」= 关一个开另一个，不走路由、不新增页面。 */}
+      <DanceReplicaDialog
+        open={danceOpen}
+        onOpenChange={setDanceOpen}
+        /* [v266] 创建项目后与口播同一条收尾：刷新列表 + 直接进新项目 */
+        onCreated={async (pid) => { await refreshProjects(); navigate(`/project/${pid}`); }}
+        /* [v268] 建完项目**不跳走**（还要在弹窗里继续生成）→ 这里只刷新列表，
+           否则用户得手动刷页面才看得到新项目。跳转由上一条 onCreated 负责。 */
+        onProjectReady={async () => { await refreshProjects(); }}
+        onSwitchToNarration={() => { setDanceOpen(false); setNarrationOpen(true); }}
       />
 
       {/* [v176-需求3] 删数据概览条：移除「我的项目 / 制作中 / 积分余额 / 近期消耗」四块 */}
 
       {/* 项目卡片网格 */}
       {myProjects.length === 0 ? (
+        /* [v257] 空状态从「一句灰字」改成决策卡：
+           ① 一个明确主按钮（原来只写了「点击新建项目」，等于让用户自己去右上角找）
+           ② 两条可点的 AI 助手示例问题（新用户不会想到右下角悬浮球能干活） */
         <Card>
-          <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground">
-            <MonitorSmartphone className="h-10 w-10 opacity-40" />
-            <p className="text-sm">还没有项目，点击「新建项目」开始创作</p>
+          <CardContent className="flex flex-col items-center justify-center gap-4 py-14 text-center">
+            <MonitorSmartphone className="h-10 w-10 text-muted-foreground/40" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">还没有项目</p>
+              <p className="text-xs text-muted-foreground">选个模板开始，第一集很快就能出来</p>
+            </div>
+            <Button onClick={() => setOpen(true)}>
+              <Plus className="h-4 w-4 mr-2" /> 新建项目
+            </Button>
+            <div className="flex flex-col items-center gap-2 pt-1">
+              <span className="text-[11px] text-muted-foreground">或者直接让 AI 助手帮你起头</span>
+              <div className="flex flex-wrap justify-center gap-2">
+                <AskAssistantChip
+                  label="「帮我写一个都市逆袭的短剧，3 集」"
+                  text="帮我做一个都市逆袭题材的短剧：3 集，竖屏 9:16，需要剧本。先帮我建项目并生成剧本。"
+                />
+                <AskAssistantChip
+                  label="「我不知道从哪开始」"
+                  text="我是新用户，第一次用这个平台。请用最短的流程告诉我：要做出第一集成片，我第一步该点哪里、第二步做什么。"
+                />
+              </div>
+            </div>
           </CardContent>
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {myProjects.map((p) => {
             /* [v181][bugfix] 进度按真实产物推导，不再读失修的死字段 currentNode */
-            const prog = deriveProgress(p);
+            const prog = progressSummary(p);
             const st = statusMap[p.status];
             return (
               <Card key={p.id} className="shadow-card hover:shadow-hover transition-shadow h-full flex flex-col group">

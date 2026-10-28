@@ -63,6 +63,8 @@ import { cn } from '@/lib/utils';
    绝不在这里另写一份正则 —— 否则「弹窗能解析、助手解析不了」的不一致迟早出问题。 */
 import { extractDocxText, parseScriptText } from '@/components/scripts/ScriptImportDialog';
 import { api } from '@/services/api';
+/* [v257] 空状态里的示例问题点一下 → 由本组件接住并发送（见下方 ASSISTANT_ASK_EVENT 监听） */
+import { ASSISTANT_ASK_EVENT } from '@/components/common/AskAssistant';
 
 /* [v248] 主题中性色 token：`亮色值 dark:暗色值`
    暗色一侧都是 v247 的原始色值，改这里等于改两套主题，JSX 里不再写中性色字面量。 */
@@ -884,6 +886,25 @@ export const AssistantDock: React.FC<{
     },
     [busy, convId, projectId, pageLabel, patchMsg],
   );
+
+  /* [v257] 空状态里的示例问题（AskAssistantChip）点一下 → 展开面板并直接发送。
+     🔴 用 ref 取最新的 send：send 的依赖里有 busy/convId/conversationId 等，
+        直接把它放进监听 effect 的依赖会让事件被反复解绑重绑、且可能用过期闭包发出旧会话。
+     🔴 只监听一次（空依赖），send 变了只更新 ref。 */
+  const sendRef = useRef(send);
+  useEffect(() => {
+    sendRef.current = send;
+  }, [send]);
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: unknown }>).detail?.text;
+      if (typeof text !== 'string' || !text.trim()) return;
+      setOpen(true);
+      void sendRef.current(text);
+    };
+    window.addEventListener(ASSISTANT_ASK_EVENT, onAsk);
+    return () => window.removeEventListener(ASSISTANT_ASK_EVENT, onAsk);
+  }, []);
 
   /**
    * [v255] 把拖入/粘贴进来的剧本先本地解析，再把摘要作为一条消息发给模型。

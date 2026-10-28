@@ -11,12 +11,8 @@
       main 右边缘，即「项目列表那一块」的右侧、任务列表左侧，符合用户要求。 */
 
 import {
-  BookOpen,
-  Boxes,
   ChevronDown,
   Clapperboard,
-  FileDown,
-  LayoutGrid,
   Menu,
   PanelRightOpen,
   Plus,
@@ -28,6 +24,8 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
    admin / tenant / 登录页天然没有；避让右侧任务栏的逻辑在组件内部。 */
 import { AssistantDock } from '@/components/assistant/AssistantDock';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+/* [v260] 项目顶部步骤条（顶栏下方的 44px 常驻条） */
+import { ProjectStepBar } from '@/components/layouts/ProjectStepBar';
 import { GlobalModelSelect } from '@/components/common/GlobalModelSelect';
 import { TaskCenterDrawer } from '@/components/common/TaskCenterDrawer';
 import { TaskCenterSidebar } from '@/components/common/TaskCenterSidebar';
@@ -45,12 +43,10 @@ import { cn } from '@/lib/utils';
    前两项的入口由顶部承担，后两项已在右上角用户弹窗内。 */
 
 /* [v133i] 顶部快捷导航：选中项目后可直接跳转 剧本管理/资产管理/分镜管理/合成导出 */
-const PROJECT_NAV = [
-  { label: '剧本管理', to: (id: string) => `/project/${id}/script-edit`, match: 'script-edit', icon: BookOpen },
-  { label: '资产管理', to: (id: string) => `/assets?projectId=${id}`, match: '/assets', icon: Boxes },
-  { label: '分镜管理', to: (id: string) => `/project/${id}/storyboard-management`, match: 'storyboard-management', icon: LayoutGrid },
-  { label: '合成导出', to: (id: string) => `/project/${id}/render-studio`, match: 'render-studio', icon: FileDown },
-];
+/* [v260] 这 4 个导航按钮已整体移到顶栏下方的新「项目步骤条」（ProjectStepBar）：
+   顶栏 h-16 里同时塞 Logo + 项目列表 + 4 个导航 + 项目信息框 + 视觉风格 + 模型 + 用户共 9 个元素，
+   再想要「带序号和完成态的 stepper」根本放不下。移走之后顶栏更清爽，导航反而更清楚。
+   步骤定义/完成判据统一在 lib/projectProgress.ts，这里不再保留第二份。 */
 
 export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { projects } = useApp();
@@ -93,12 +89,16 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
   };
 
   /* [v211] 顶部导航：项目选择「不需剧本」时**不出现「剧本管理」**这一步 */
-  const projectNav = useMemo(
-    () => (selectedProject && selectedProject.needScript === false
-      ? PROJECT_NAV.filter((n) => n.match !== 'script-edit')
-      : PROJECT_NAV),
-    [selectedProject],
-  );
+  /* [v260] projectNav 已随顶部 4 个导航按钮一起移除（改由 ProjectStepBar 内部按 needScript 过滤） */
+
+  /* [v260] 是否在「项目内页」：/project/:id/**，或带 ?projectId= 的资产库。
+     只有项目内页才显示步骤条；项目列表页不显示（那时高度口径仍是 4rem）。 */
+  const inProjectPage = useMemo(() => {
+    if (/\/project\/[^/]+/.test(location.pathname)) return true;
+    return location.pathname.includes('/assets') && new URLSearchParams(location.search).has('projectId');
+  }, [location.pathname, location.search]);
+
+  const showStepBar = inProjectPage && Boolean(selectedProject);
 
   /* [v244] 修 bug（用户报：「项目列表点『继续创作』进去 → 再点上方『项目列表』，
      选中的项目无缘无故变了」）。
@@ -120,8 +120,14 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
 
   return (
     /* [v194-UI 任务4] 原为 `min-h-screen`（页面级滚动，滚动条贴窗口最右）→
-       改为 `h-screen overflow-hidden`（视口锁死，仅内容区滚动）。 */
-    <div className="flex h-screen w-full flex-col overflow-hidden">
+       改为 `h-screen overflow-hidden`（视口锁死，仅内容区滚动）。
+       [v260] `--app-header-h`：顶栏(+步骤条)的总高度，**唯一口径**。
+         各内容页统一写 `calc(100vh - var(--app-header-h, 4rem))`，不再各自写死 4rem ——
+         否则加了 44px 步骤条后，四个项目内页和右侧任务栏会集体溢出 44px（滚动条错位）。 */
+    <div
+      className="flex h-screen w-full flex-col overflow-hidden"
+      style={{ ['--app-header-h' as string]: showStepBar ? '6.75rem' : '4rem' } as React.CSSProperties}
+    >
       {/* 顶栏（[v194-UI] 原桌面侧边栏整体移除，Logo 移到顶栏最左并作为首页入口） */}
       <header className="z-40 flex items-center gap-2 border-b border-border bg-background/80 backdrop-blur px-4 md:px-6 h-16 shrink-0">
         {/* [v194-UI 任务3] 移动端：原左侧抽屉导航已移除，改为顶栏下拉菜单（项目列表 + 项目切换） */}
@@ -185,29 +191,8 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
           <Clapperboard className="h-3.5 w-3.5 mr-1" />
           项目列表
         </Button>
-        {/* 四条快捷导航——只在选中项目后可点；当前页对应按钮高亮 */}
-        {projectNav.map((item) => {
-          const disabled = !selectedProjectId;
-          const active = selectedProjectId ? location.pathname.includes(item.match) : false;
-          return (
-            <Button
-              key={item.label}
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              className={cn(
-                'h-8 text-xs px-2.5 shrink-0 hidden md:inline-flex border transition-all duration-200',
-                active
-                  ? 'bg-primary text-primary-foreground border-primary hover:bg-primary/90 hover:text-primary-foreground'
-                  : 'border-transparent text-muted-foreground hover:border-primary/30 hover:bg-primary/5 hover:text-foreground',
-              )}
-              onClick={() => selectedProjectId && navigate(item.to(selectedProjectId))}
-            >
-              <item.icon className="h-3.5 w-3.5 mr-1" />
-              {item.label}
-            </Button>
-          );
-        })}
+        {/* [v260] 顶部 4 个导航按钮（剧本/资产/分镜/合成）已移到下方 ProjectStepBar，
+            这里只留「项目列表」——它是回到列表页的入口，列表页上还要靠它高亮当前位置。 */}
         {/* [v133i] 项目信息框紧跟在导航按钮右边 */}
         <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-2.5 py-1 shrink-0 hidden md:flex">
           <span className={cn('text-sm truncate max-w-[140px]', selectedProject ? 'font-bold' : 'text-muted-foreground font-normal')} data-testid="current-project-name">
@@ -268,6 +253,10 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
           <UserMenu />
         </div>
       </header>
+
+      {/* [v260] 项目内页专用步骤条：左返回 / 中 4 步 stepper（带完成态）/ 右「下一步」。
+          只在项目内页出现，高度 44px 已算进 --app-header-h。 */}
+      {showStepBar && selectedProject && <ProjectStepBar project={selectedProject} />}
 
       {/* [v194-UI 任务4] `min-h-0 flex-1` + main 自身 `overflow-y-auto`：
           内容区独立滚动 → 滚动条落在 main 右边缘（任务列表左侧），不再贴窗口最右侧。 */}

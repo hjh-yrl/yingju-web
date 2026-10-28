@@ -12,6 +12,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner';
 /* [v224] 人物参考图「从本项目选造型」复用视频制作页同一套选择器（角色→年龄段→造型 三级树） */
 import { AssetPickerDialog } from '@/components/assets/AssetPickerDialog';
+/* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
+import { CREDIT_UNIT, CostTag } from '@/components/common/CostTag';
 import { FloatBtn, FloatLabel } from '@/components/common/FloatBtn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1455,10 +1457,16 @@ export const AssetStudioPanel: React.FC<{
       </div>
 
       {/* [v215] 角色还没有任何年龄段 → 只显示这一句引导，下面的预览/提示词/参考图/资产组合全部不渲染。
-          建好年龄（自动带一个主造型）后 needAgeFirst 变 false，才真正进入制作界面。 */}
+          建好年龄（自动带一个主造型）后 needAgeFirst 变 false，才真正进入制作界面。
+          [v257] 文案从命令句（「请先创建年龄段」）改成讲清为什么 —— 新用户不知道「年龄段」是什么，
+          也不知道它和造型、参考图的关系，光被命令一句只会更懵。 */}
       {needAgeFirst ? (
-        <div className="shrink-0 border-t border-border pt-4" data-testid="studio-need-age">
-          <p className="text-sm text-muted-foreground">当前角色暂无年龄段，请先创建年龄段。</p>
+        <div className="shrink-0 space-y-1 border-t border-border pt-4" data-testid="studio-need-age">
+          <p className="text-sm font-medium text-foreground">先建一个年龄段</p>
+          <p className="text-xs text-muted-foreground text-pretty leading-relaxed">
+            参考图、提示词、出图都挂在「年龄段 → 造型」下面：比如「青年」是年龄段，「西装 / 居家服」是它的造型。
+            建好年龄段会自动带一个主造型，接着就能出图了。
+          </p>
         </div>
       ) : (
       <>
@@ -1669,6 +1677,8 @@ export const AssetStudioPanel: React.FC<{
           >
             {generating ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5 mr-1.5" />}
             任务提交
+            {/* [v258] 出图固定 200/张（points_transactions 828 笔全是 200，不受比例/分辨率影响） */}
+            {!generating && <CostTag credits={CREDIT_UNIT.asset} suffix="/张" />}
           </Button>
         </div>
 
@@ -1786,6 +1796,14 @@ export const AssetStudioPanel: React.FC<{
                   data-testid="studio-ref-submit"
                 >
                   <Wand2 className="h-3.5 w-3.5 mr-1.5" />任务提交
+                  {/* [v258] 道具/场地按「参考数量」出 N 张 → 总价 = N × 200，可精确算 */}
+                  {!generating && (
+                    <CostTag
+                      credits={refCount * CREDIT_UNIT.asset}
+                      suffix={`/${refCount}张`}
+                      hint={`参考数量 ${refCount} 张 × 200 积分/张 = ${refCount * CREDIT_UNIT.asset} 积分`}
+                    />
+                  )}
                 </Button>
               </>
             ) : (

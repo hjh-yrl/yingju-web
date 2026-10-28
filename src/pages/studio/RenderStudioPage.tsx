@@ -740,10 +740,10 @@ export const RenderStudioPage: React.FC = () => {
   const selShot = shotById(selectedClip?.shotId);
 
   return (
-    /* [V14b] 高度锁死到视口（顶栏 4rem，与右侧「任务列表」卡同口径：它也是 h-[calc(100vh-4rem)]）
+    /* [V14b] 高度锁死到视口（顶栏 4rem，与右侧「任务列表」卡同口径：它也是 h-[calc(100vh-var(--app-header-h,4rem))]）
        → 页面级不再出现滚动条；滚动只发生在左侧分镜块、中间大块、成片块内部。
-       口径对齐「分镜管理」页的 lg:h-[calc(100vh-4rem)] + lg:overflow-hidden */
-    <div className="flex h-full min-h-0 flex-col bg-background lg:h-[calc(100vh-4rem)] lg:overflow-hidden">
+       口径对齐「分镜管理」页的 lg:h-[calc(100vh-var(--app-header-h,4rem))] + lg:overflow-hidden */
+    <div className="flex h-full min-h-0 flex-col bg-background lg:h-[calc(100vh-var(--app-header-h,4rem))] lg:overflow-hidden">
       {/* ===== 顶部条 ===== */}
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
         <Button asChild variant="outline" size="sm" className="h-8">
