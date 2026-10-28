@@ -1703,10 +1703,22 @@ export const StoryboardManagePage: React.FC = () => {
                 <div className="mt-2 space-y-0.5">
                   <p className="text-[11px] leading-5 text-muted-foreground">
                     本集 {durEst.dialogueLines} 句对白（约 {durEst.dialogueChars} 字），按 {durEst.charsPerSecond} 字/秒读，
-                    台词 {fmtDur(durEst.speechSeconds)}；按每分镜 {genForm.shotAvgDuration || '15'} 秒切 {durEst.shotCount} 个分镜，
+                    台词 {fmtDur(durEst.speechSeconds)}；按「每分镜 3-4 句」切 {durEst.shotCount} 个分镜
+                    （平均每分镜 {Math.round(durEst.dialogueChars / durEst.shotCount)} 字 ≈ {Math.round(durEst.speechSeconds / durEst.shotCount)} 秒），
                     成片约 <span className="font-medium text-foreground">{fmtDur(durEst.estimatedSeconds)}</span>
                     <span className="text-muted-foreground/70">（{fmtDur(durEst.minSeconds)} ~ {fmtDur(durEst.maxSeconds)}）</span>
                   </p>
+                  {/* [v275] 🔴 这里原来写的是「按每分镜 X 秒切 N 个分镜」——**错的**，暗示了因果。
+                      从 v149 起分镜数只由「每分镜 3-4 句」决定，跟分镜目标时长完全无关：
+                      目标 10 秒还是 15 秒，11 个分镜都不会变。用户看到「按 10 秒切 11 个」会以为是自己调出来的。
+                      真正受目标时长影响的是「单个分镜多长」——目标小于台词读得完的时间时，
+                      后端 resolveShotDuration 会按「读得完」撑长，所以这里直接说出来。 */}
+                  {durEst.shotCount > 0 && Number(genForm.shotAvgDuration) > 0
+                    && durEst.speechSeconds / durEst.shotCount > Number(genForm.shotAvgDuration) ? (
+                    <p className="text-[11px] leading-5 text-muted-foreground">
+                      目标每分镜 {genForm.shotAvgDuration} 秒读不完这些台词，实际会被撑到约 {Math.round(durEst.speechSeconds / durEst.shotCount)} 秒
+                    </p>
+                  ) : null}
                   {durEst.deviationRatio != null && Math.abs(durEst.deviationRatio) > 0.3 ? (
                     <p className="text-[11px] leading-5 text-amber-600 dark:text-amber-400">
                       与设定的 {Math.round(durEst.targetDuration ?? 0)} 秒差得多：
