@@ -117,6 +117,8 @@ interface ShotEditForm {
   /* [v236c] 已移除 ttsVoice / ttsSpeed：分镜上再设一遍 TTS 音色与语速是重复配置，
      配音音色统一在成片工作台的配音面板里选一次即可。后端 shots.tts_voice/tts_speed 列保留（配音链仍在读）。 */
   durationSec: string;
+  /* [v271] skill 库的 5 个维度。没装 skill 时是空串，界面上留空即可（不伪造默认值）。 */
+  composition: string; lightingTone: string; comicEffect: string; transition: string; remark: string;
 }
 
 const shotToForm = (s: Shot): ShotEditForm => ({
@@ -126,6 +128,8 @@ const shotToForm = (s: Shot): ShotEditForm => ({
   originalDialogue: s.originalDialogue ?? '', promptImage: s.promptImage ?? '', promptVideo: s.promptVideo ?? '',
   dialogue: s.dialogue ?? '', subtitleText: s.subtitleText ?? '',
   durationSec: String(s.durationSec ?? 2),
+  composition: s.composition ?? '', lightingTone: s.lightingTone ?? '',
+  comicEffect: s.comicEffect ?? '', transition: s.transition ?? '', remark: s.remark ?? '',
 });
 
 /* v41(任务2): 添加分镜弹窗表单 */
@@ -674,6 +678,9 @@ export const StoryboardManagePage: React.FC = () => {
         dialogue: editForm.dialogue, subtitleText: editForm.subtitleText,
         /* [v236c] 不再提交 ttsVoice / ttsSpeed：编辑弹窗已移除这两项，传空会把成片工作台设好的配音参数冲掉 */
         durationSec: Number(editForm.durationSec) || 2,
+        /* [v271] skill 的 5 个维度一起提交，否则界面上改了保存后会被后端的旧值覆盖 */
+        composition: editForm.composition, lightingTone: editForm.lightingTone,
+        comicEffect: editForm.comicEffect, transition: editForm.transition, remark: editForm.remark,
         /* v41(任务2): 角色状态随编辑保存 */
         startCharacterState: editShot.startCharacterState ?? '',
         endCharacterState: editShot.endCharacterState ?? '',
@@ -1455,6 +1462,15 @@ export const StoryboardManagePage: React.FC = () => {
                                           <p className="font-medium">{shot.durationSec}s</p>
                                         </div>
                                       </div>
+                                      {/* [v271] 备注标记（钩子镜头 / 反应镜 / 定格悬念）——审核和排序时最有用的一列。
+                                          只在该分镜真有标记时出现，不占固定高度；没装 skill 就是空的，不显示。 */}
+                                      {shot.remark && (
+                                        <div className="mt-2 flex flex-wrap gap-1">
+                                          {shot.remark.split('/').map((t) => t.trim()).filter(Boolean).map((t) => (
+                                            <Badge key={t} variant="secondary" className="text-[10px] font-normal">{t}</Badge>
+                                          ))}
+                                        </div>
+                                      )}
                                     </CardContent>
                                   </Card>
                                 </div>
@@ -1497,6 +1513,33 @@ export const StoryboardManagePage: React.FC = () => {
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{MOVEMENTS.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
                   </Select>
+                </div>
+              </div>
+              {/* [v271] skill 库的 5 个维度。装了 skill 才有值，也可以手工改。
+                  用 Input 而不是 Select：词库由 skill 决定、会随 skill 改版变化，
+                  在这里硬编码枚举会与 skill 冲突（两处词库不一致 → 改哪个都不对）。 */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="space-y-2">
+                  <Label>构图</Label>
+                  <Input value={editForm.composition} onChange={(e) => setEditForm((f) => ({ ...f!, composition: e.target.value }))} placeholder="三分 / 中心 / 框架 / 对角线 / 上下分割" />
+                </div>
+                <div className="space-y-2">
+                  <Label>光影色调</Label>
+                  <Input value={editForm.lightingTone} onChange={(e) => setEditForm((f) => ({ ...f!, lightingTone: e.target.value }))} placeholder="冷调悬疑 / 暖调治愈 / 低饱和暗调" />
+                </div>
+                <div className="space-y-2">
+                  <Label>转场</Label>
+                  <Input value={editForm.transition} onChange={(e) => setEditForm((f) => ({ ...f!, transition: e.target.value }))} placeholder="硬切 / 淡入淡出 / 闪白跳切" />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>漫画特效</Label>
+                  <Input value={editForm.comicEffect} onChange={(e) => setEditForm((f) => ({ ...f!, comicEffect: e.target.value }))} placeholder="无 / 速度线 / 冲击线 / 冷汗" />
+                </div>
+                <div className="space-y-2">
+                  <Label>备注标记</Label>
+                  <Input value={editForm.remark} onChange={(e) => setEditForm((f) => ({ ...f!, remark: e.target.value }))} placeholder="钩子镜头 / 反应镜 / 定格悬念" />
                 </div>
               </div>
               <div className="space-y-2">

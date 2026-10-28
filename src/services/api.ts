@@ -1,6 +1,10 @@
 /* v43 变更：ApiError 携带 code/retryAfter；request 透传；新增 listScriptTasks */
 /* 映剧AI 后端 API 服务层：统一 token 管理 + 请求封装 + 错误处理 */
 import type {
+  AiSkill,            // [v271] skill 库
+  SkillDetail,        // [v271]
+  SkillSaveBody,      // [v271]
+  SkillValidateResult, // [v271]
   AnomalyRecord,
   Asset,
   AssetImage,
@@ -472,6 +476,32 @@ export const api = {
   /** 删除提示词模板 */
   adminDeletePromptTemplate: (id: string) =>
     request<{ ok: boolean; affected: number }>(`admin/prompt-templates/${id}`, { method: 'DELETE' }),
+  /* ---------------- [v271] skill 库 ---------------- */
+  /* 与提示词模板的分工：模板=一节点一条（管结构），skill=一节点可挂多条（管口径）。
+     列表不返回 body（几十条正文几百 KB），编辑时用 adminSkillDetail 取。 */
+  adminListSkills: (node?: string) =>
+    request<{ items: AiSkill[] }>(`admin/skills${node ? `?node=${encodeURIComponent(node)}` : ''}`),
+  adminSkillDetail: (id: string) =>
+    request<SkillDetail>(`admin/skills/${id}`),
+  adminCreateSkill: (body: SkillSaveBody) =>
+    request<AiSkill>('admin/skills', { method: 'POST', body }),
+  adminUpdateSkill: (id: string, body: SkillSaveBody) =>
+    request<AiSkill>(`admin/skills/${id}`, { method: 'PUT', body }),
+  adminDeleteSkill: (id: string) =>
+    request<{ ok: boolean; affected: number }>(`admin/skills/${id}`, { method: 'DELETE' }),
+  /* 导入 .md：前端读文件文本后 POST，不走 multipart（Windows 下中文文件名容易乱码） */
+  adminImportSkill: (body: { filename: string; content: string; node: string }) =>
+    request<AiSkill>('admin/skills/import', { method: 'POST', body }),
+  /* 保存前校验：errors 阻塞保存，warnings 只提示 */
+  adminValidateSkill: (body: { id?: string; node: string; body: string }) =>
+    request<SkillValidateResult>('admin/skills/validate', { method: 'POST', body }),
+  adminRollbackSkill: (id: string, versionId: string) =>
+    request<AiSkill>(`admin/skills/${id}/rollback/${versionId}`, { method: 'POST' }),
+  /* 项目级绑定：PUT 是全量覆盖，传空数组 = 清空回到全局默认 */
+  projectSkills: (projectId: string) =>
+    request<{ skillIds: string[] }>(`projects/${projectId}/skills`),
+  bindProjectSkills: (projectId: string, skillIds: string[]) =>
+    request<{ skillIds: string[] }>(`projects/${projectId}/skills`, { method: 'PUT', body: { skillIds } }),
   /* ---------------- [v184] 剧本生成五阶段工作流 ---------------- */
   /* 阶段清单（含停用项）。提示词正文不在这里返回 —— 按 promptNode 去 adminListPromptTemplates 取，
      保证同一份提示词只有一处真相（避免内联后两处对不上）。 */

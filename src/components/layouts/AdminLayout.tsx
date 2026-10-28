@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Blocks,
   Building2,
   ChartColumn,
   Cog,
@@ -38,6 +39,9 @@ const NAV = [
   /* [v78] 内容运营：系统风格库 + 任务提示词管理 */
   { to: '/admin/style-library', label: '系统风格库', icon: Palette },
   { to: '/admin/prompt-templates', label: '任务提示词管理', icon: FileCode2 },
+  /* [v271] skill 库：一节点可挂多条内容方法论。必须紧挨「任务提示词管理」——
+     两者是同一件事的两个维度，菜单里漏掉就是「功能存在但没人点得到」。 */
+  { to: '/admin/skills', label: 'skill 库', icon: Blocks },
   /* [v236b] 系统音色库：用户端三处音色下拉的数据源（后台维护入口，必须和「系统风格库」并列） */
   { to: '/admin/voice-library', label: '音色库', icon: Mic },
   /* [v184] 剧本五阶段工作流（阶段顺序/开关/模型 + 各步提示词入口） */

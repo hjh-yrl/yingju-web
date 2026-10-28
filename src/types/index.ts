@@ -207,6 +207,72 @@ export interface PromptTemplate {
   updatedAt?: string;
 }
 
+/* [v271] skill 库：一个节点可挂多条「内容方法论」，与任务提示词模板（一节点一条）互补。
+   模板管「怎么写」（结构/占位符），skill 管「按什么口径写」（词库/轴线/语速/自检）。
+   列表接口不返回 body（几十条正文会有几百 KB），编辑时用 adminSkillDetail 取。 */
+export interface AiSkill {
+  id: string;
+  /* 唯一标识，如 clipshot-manju */
+  code: string;
+  name: string;
+  /* 给模型看的一行描述（来自 md 的 frontmatter） */
+  description?: string;
+  /* 绑定节点，取值同 PROMPT_NODE_OPTIONS */
+  node: string;
+  version: string;
+  /* builtin=内置 / upload=上传 */
+  source: string;
+  /* 1=启用 0=停用；停用时该节点回退到只用提示词模板 */
+  enabled: number;
+  /* global=全局 / tenant=租户私有 */
+  scope: string;
+  tenantId?: string;
+  /* 同节点多 skill 的拼接顺序，小的在前 */
+  priority?: number;
+  /* 正文字数（后端存好，用于 token 预算校验） */
+  charCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SkillVersion {
+  id: string;
+  version: string;
+  name: string;
+  note?: string;
+  createdAt?: string;
+}
+
+export interface SkillDetail {
+  skill: AiSkill;
+  body: string;
+  versions: SkillVersion[];
+  boundProjectIds: string[];
+}
+
+/* 保存前校验结果：errors 阻塞保存，warnings 只提示 */
+export interface SkillValidateResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface SkillSaveBody {
+  code: string;
+  name: string;
+  description?: string;
+  node: string;
+  version?: string;
+  /* 省略（undefined）= 本次不涉及，后端保留原值；传 0/1 才改 */
+  enabled?: number;
+  scope?: string;
+  priority?: number;
+  /* 🔴 省略 = 不改正文（翻开关这类操作必须省略）；传空串 = 主动清空。
+     两者混淆会在翻开关时把整篇 skill 静默删掉。 */
+  body?: string;
+  note?: string;
+}
+
 /* [v184] 剧本生成五阶段工作流的一个阶段（后台「剧本生成流程」页用）。
    能力边界：stageCode 由后端代码分派落库逻辑，**不支持后台新增阶段**；
    能改的是 stageName / sortNo / enabled / modelCode / perEpisode，
@@ -396,6 +462,13 @@ export interface Shot {
   shotNo: number;
   shotSize: string;
   cameraMovement: string;
+  /* [v271] skill 库带来的 5 个维度（ClipShot-MANJU 表格列）。
+     没装 skill 或模型没给时是空串 —— 空串代表「未生成」，不要当默认值渲染。 */
+  composition?: string;
+  lightingTone?: string;
+  comicEffect?: string;
+  transition?: string;
+  remark?: string;
   promptImage: string;
   promptVideo: string;
   dialogue: string;

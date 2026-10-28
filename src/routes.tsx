@@ -34,6 +34,8 @@ const ThirdPartyLogsPage = lazy(() => import('@/pages/admin/ThirdPartyLogsPage')
 /* [v78] admin 内容运营：系统风格库 + 任务提示词管理 */
 const StyleLibraryPage = lazy(() => import('@/pages/admin/StyleLibraryPage').then((m) => ({ default: m.StyleLibraryPage })));
 const PromptTemplatesPage = lazy(() => import('@/pages/admin/PromptTemplatesPage').then((m) => ({ default: m.PromptTemplatesPage })));
+/* [v271] skill 库：一节点可挂多条内容方法论（与提示词模板互补） */
+const SkillLibraryPage = lazy(() => import('@/pages/admin/SkillLibraryPage').then((m) => ({ default: m.SkillLibraryPage })));
 /* [v236b] 系统音色库（后台维护，用户端音色下拉的唯一数据源） */
 const VoiceLibraryPage = lazy(() => import('@/pages/admin/VoiceLibraryPage').then((m) => ({ default: m.VoiceLibraryPage })));
 /* [v184] 剧本生成五阶段工作流配置页 */
@@ -132,6 +134,9 @@ export const routes: RouteConfig[] = [
   /* [v78] admin 内容运营：系统风格库 + 任务提示词管理 */
   { name: '系统风格库', path: '/admin/style-library', element: <RequireAdmin><AdminLayout><StyleLibraryPage /></AdminLayout></RequireAdmin> },
   { name: '任务提示词管理', path: '/admin/prompt-templates', element: <RequireAdmin><AdminLayout><PromptTemplatesPage /></AdminLayout></RequireAdmin> },
+  /* [v271] skill 库：必须紧挨「任务提示词管理」——两者是同一件事的两个维度，
+     放远了运营找不到（历史教训：漏加菜单 = 功能存在但用户点不到） */
+  { name: 'skill 库', path: '/admin/skills', element: <RequireAdmin><AdminLayout><SkillLibraryPage /></AdminLayout></RequireAdmin> },
   /* [v236b] 音色库：与「系统风格库」并列，都是用户端可选项的运营维护入口 */
   { name: '音色库', path: '/admin/voice-library', element: <RequireAdmin><AdminLayout><VoiceLibraryPage /></AdminLayout></RequireAdmin> },
   /* [v184] 剧本五阶段工作流配置页 */
