@@ -34,7 +34,7 @@ import { cn } from '@/lib/utils';
 import { ApiError, api } from '@/services/api';
 import { insertOptimisticScriptTask, refreshTasksNow } from '@/hooks/useTaskCenter';
 import { ASPECT_CLASS, VIDEO_RESOLUTIONS } from '@/services/constants';
-import type { CatalogModel, Episode, Scene, Shot } from '@/types';
+import type { CatalogModel, DurationEstimate, Episode, Scene, Shot } from '@/types';
 import { ShotMakePanel } from './ShotMakePanel';
 
 /* [v236b] 原来这里写死 9 项（与配音节点/成片工作台的 6 项完全不同，且其中
@@ -184,6 +184,11 @@ export const StoryboardManagePage: React.FC = () => {
 
   /* v41(任务3): 分镜生成弹窗 */
   const [genOpen, setGenOpen] = useState(false);
+  /* [v273] 「本集大概多长」估算。后端纯算术、不扣费、不落库。
+     用途：在点生成**之前**就把「剧本内容量 vs 剧集设定时长」的偏差摊开 ——
+     实测一集 66 句对白按 1.25x 读完要 240 秒，而 targetDuration 默认只填了 60 秒，
+     这类矛盾以前要等成片做出来才会被发现。 */
+  const [durEst, setDurEst] = useState<DurationEstimate | null>(null);
   const [genForm, setGenForm] = useState<GenShotsForm>({
     /* [v193-需求2] 分镜「最大时长」默认值 30 → 18 秒（与后端 ShotGenService 默认值同步）。
        口径：shotAvg=每个分镜目标时长，shotMax=每个分镜上限；30 秒的上限会让 LLM
@@ -255,6 +260,36 @@ export const StoryboardManagePage: React.FC = () => {
     setGenForm((f) => ({ ...f, model: g && chatModels.some((m) => m.code === g) ? g : pickDefaultChatModel(chatModels) }));
     setGenOpen(true);
   }, [chatModels, pickDefaultChatModel]);
+
+  /** [v273] 秒 → 「3 分 52 秒」；不足 1 分钟直接给秒 */
+  const fmtDur = (sec: number): string => {
+    const s = Math.round(sec);
+    if (s < 60) return `${s} 秒`;
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return r ? `${m} 分 ${r} 秒` : `${m} 分`;
+  };
+
+  /* [v273] 估算本集时长：只在弹窗打开时拉；改语速/分镜目标时长/目标时长都会重算。
+     targetDuration 是逐字符 onChange，加 400ms 防抖，避免输入「240」打三次请求。
+     失败一律静默（不弹提示）——这是辅助信息，不该干扰生成。 */
+  useEffect(() => {
+    if (!genOpen || !project?.id) {
+      setDurEst(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api.estimateShotsDuration(project.id, {
+        episodeId: selectedEpisodeId ?? undefined,
+        dialogueSpeed: Number(genForm.dialogueSpeed) || 1.25,
+        shotAvgDuration: Number(genForm.shotAvgDuration) || 15,
+        targetDuration: Number(genForm.targetDuration) || undefined,
+      })
+        .then(setDurEst)
+        .catch(() => setDurEst(null));
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [genOpen, project?.id, selectedEpisodeId, genForm.dialogueSpeed, genForm.shotAvgDuration, genForm.targetDuration]);
 
   useEffect(() => {
     api.availableModels('chat')
@@ -1662,6 +1697,26 @@ export const StoryboardManagePage: React.FC = () => {
                   </Select>
                 </div>
               </div>
+              {/* [v273] 本集时长估算：点生成之前就把「剧本内容量 vs 设定时长」摊开。
+                  纯算术、不扣费；无剧本时整块不渲染（不占位、不出「0 秒」这种噪音）。 */}
+              {durEst && durEst.dialogueLines > 0 ? (
+                <div className="mt-2 space-y-0.5">
+                  <p className="text-[11px] leading-5 text-muted-foreground">
+                    本集 {durEst.dialogueLines} 句对白（约 {durEst.dialogueChars} 字），按 {durEst.charsPerSecond} 字/秒读，
+                    台词 {fmtDur(durEst.speechSeconds)}；按每分镜 {genForm.shotAvgDuration || '15'} 秒切 {durEst.shotCount} 个分镜，
+                    成片约 <span className="font-medium text-foreground">{fmtDur(durEst.estimatedSeconds)}</span>
+                    <span className="text-muted-foreground/70">（{fmtDur(durEst.minSeconds)} ~ {fmtDur(durEst.maxSeconds)}）</span>
+                  </p>
+                  {durEst.deviationRatio != null && Math.abs(durEst.deviationRatio) > 0.3 ? (
+                    <p className="text-[11px] leading-5 text-amber-600 dark:text-amber-400">
+                      与设定的 {Math.round(durEst.targetDuration ?? 0)} 秒差得多：
+                      {durEst.deviationRatio > 0
+                        ? `实际是设定值的 ${(durEst.deviationRatio + 1).toFixed(1)} 倍，建议调到 ${Math.round(durEst.estimatedSeconds)} 秒左右`
+                        : `只到设定值的 ${Math.round((durEst.deviationRatio + 1) * 100)}%，可以调低或增加剧情`}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
             {/* 分镜时长（每个分镜） */}
             <div>

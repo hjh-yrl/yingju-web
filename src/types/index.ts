@@ -1074,3 +1074,31 @@ export interface Pipeline {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * [v273] 分镜生成前的时长估算（后端纯算术返回，不扣费）。
+ * 用来在点生成之前就暴露「剧本内容量」和「剧集设定时长」的偏差 ——
+ * 实测一集 66 句对白按 1.25x 语速读完要 240 秒，而剧集时长可能只设了 60 秒。
+ */
+export interface DurationEstimate {
+  /** 实际参与估算的剧集 id（前端没传时后端取第一集） */
+  episodeId: string | null;
+  /** 对白/旁白句数（纯动作行不计） */
+  dialogueLines: number;
+  /** 会被读出来的有效字数（后端已剔除「角色：」前缀与（旁白）标记） */
+  dialogueChars: number;
+  /** 按「每分镜承载 shotAvg 秒台词、每幕保底 1 个」算出的分镜数 */
+  shotCount: number;
+  /** 纯读台词所需秒数 */
+  speechSeconds: number;
+  /** 台词 + 动作留白 = 估算成片时长 */
+  estimatedSeconds: number;
+  minSeconds: number;
+  maxSeconds: number;
+  /** 实际采用的语速（字/秒） */
+  charsPerSecond: number;
+  /** 前端传入的剧集设定时长；没传则 null */
+  targetDuration: number | null;
+  /** estimatedSeconds / targetDuration - 1；没传 target 则 null */
+  deviationRatio: number | null;
+}

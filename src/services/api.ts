@@ -16,6 +16,7 @@ import type {
   ChannelStatistics,
   CreditTransaction,
   Episode,
+  DurationEstimate,   // [v273] 分镜生成前的时长估算
   MemberLevel,
   ModelChannel,
   ModelProvider,
@@ -206,6 +207,24 @@ export const api = {
     taskId?: string;
   }) =>
     request<{ success: boolean; credits: number; tokens: number; balance: number; count: number; episodeId?: string; simulated?: boolean; warning?: string; shots: Shot[] }>('shots/generate', { method: 'POST', body: { projectId, ...opts } }),
+
+  /* [v273] 分镜生成前的时长估算：纯算术，不调模型、不扣积分。
+     打开生成弹窗时调一次，把「这集剧本到底多长」摊开给用户看 ——
+     此前只能等成片做出来才发现「设了 60 秒、实际 4 分钟」。
+     语速和分镜目标时长会改变结果（分镜数影响动作留白），所以一起传。 */
+  estimateShotsDuration: (projectId: string, opts?: {
+    episodeId?: string;
+    dialogueSpeed?: number;
+    shotAvgDuration?: number;
+    targetDuration?: number;
+  }) => {
+    const q = new URLSearchParams({ project_id: projectId });
+    if (opts?.episodeId) q.set('episode_id', opts.episodeId);
+    if (opts?.dialogueSpeed) q.set('dialogue_speed', String(opts.dialogueSpeed));
+    if (opts?.shotAvgDuration) q.set('shot_avg', String(opts.shotAvgDuration));
+    if (opts?.targetDuration) q.set('target_duration', String(opts.targetDuration));
+    return request<DurationEstimate>(`shots/duration-estimate?${q.toString()}`);
+  },
 
   updateShot: (shotId: string, patch: Partial<Shot>) =>
     request<{ shot: Shot }>(`shots/${shotId}`, { method: 'PUT', body: patch }),
