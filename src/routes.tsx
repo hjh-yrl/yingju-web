@@ -5,6 +5,8 @@ import { Navigate } from 'react-router-dom';
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('@/pages/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
 const AdminLoginPage = lazy(() => import('@/pages/auth/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
+/* [v274] 成片分享页：公开路由，收链接的人不需要账号 */
+const SharePage = lazy(() => import('@/pages/SharePage').then((m) => ({ default: m.SharePage })));
 const ForgotPasswordPage = lazy(() => import('@/pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
 const TenantLoginPage = lazy(() => import('@/pages/auth/TenantLoginPage').then((m) => ({ default: m.TenantLoginPage })));
 const DashboardPage = lazy(() => import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
@@ -118,6 +120,8 @@ export const routes: RouteConfig[] = [
   { name: '个人设置', path: '/settings', element: <RequireUser><UserLayout><SettingsPage /></UserLayout></RequireUser> },
 
   /* 管理后台 */
+  /* [v274] 成片分享：/s/{code}，凭随机码访问。刻意不套 UserLayout —— 对无账号的人也要能看 */
+  { name: '成片分享', path: '/s/:code', element: <SharePage />, public: true, visible: false },
   { name: '忘记密码', path: '/forgot-password', element: <ForgotPasswordPage />, public: true, visible: false },
   { name: '租户登录', path: '/tenant/login', element: <TenantLoginPage />, public: true, visible: false },
   { name: '管理员登录', path: '/admin/login', element: <AdminLoginPage />, public: true },

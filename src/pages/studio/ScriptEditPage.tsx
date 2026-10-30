@@ -11,9 +11,14 @@ import { toast } from 'sonner';
 import { AskAssistantChip } from '@/components/common/AskAssistant';
 /* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
 import { CREDIT_APPROX, CREDIT_UNIT, CostTag } from '@/components/common/CostTag';
+import { VersionHistoryButton } from '@/components/common/VersionHistoryButton';
 import { readGlobalChatModel } from '@/components/common/GlobalModelSelect';
 import { GenerateScriptDialog } from '@/components/scripts/GenerateScriptDialog';
 import { ScriptImportDialog } from '@/components/scripts/ScriptImportDialog';
+/* [v280] 剧本标签编辑器（多选 + 自定义追加） */
+import { ScriptTagsEditor } from '@/components/scripts/ScriptTagsEditor';
+/* [v281] 页头只读标签行 */
+import { ScriptTagsRow } from '@/components/scripts/ScriptTagsRow';
 /* [B6] 视频拆解弹窗（剧本页入口） */
 import { VideoReverseDialog } from '@/components/scripts/VideoReverseDialog';
 import { Badge } from '@/components/ui/badge';
@@ -276,6 +281,8 @@ export const ScriptEditPage: React.FC = () => {
   const [genInfo, setGenInfo] = useState<{ total: number; actual: number } | null>(null);
   /* v32: 剧本导入弹窗 */
   const [importOpen, setImportOpen] = useState(false);
+  /* [v274] 导出 Word 进行中（防连点重复下载） */
+  const [exporting, setExporting] = useState(false);
   /* [B6] 视频拆解弹窗开关（剧本页入口，落库到当前项目） */
   const [reverseOpen, setReverseOpen] = useState(false);
   /* [v164] 从任务中心点「视频拆解」卡片跳回来时带的 taskId（恢复那次拆解的结果） */
@@ -565,15 +572,26 @@ export const ScriptEditPage: React.FC = () => {
         没有固定高度 → flex-1 会随内容无限增长，实测页面被撑到 2325px。） */
     <div className="flex h-[calc(100vh-var(--app-header-h,4rem))] min-h-0 flex-col overflow-hidden">
       {/* 顶栏 */}
-      <div className="flex flex-col md:flex-row md:items-center gap-3 px-4 md:px-6 py-4 border-b border-border">
+      {/* [v281] 包一层容器：顶栏按钮行 + 只读标签行。
+          🔴 不能把标签塞进上面那个 flex-row 里 —— md 断点下它会和「导入剧本」「生成剧本」挤在同一行，
+          1200~1440px 实测按钮会被压成只剩图标（v274 刚踩过）。标签单独占一行最安全。 */}
+      <div className="border-b border-border">
+      <div className="flex flex-col md:flex-row md:items-center gap-3 px-4 md:px-6 py-4">
         <Link to={`/project/${project.id}`} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground shrink-0">
           <ArrowLeft className="h-4 w-4" /> 工作流
         </Link>
-        <div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
+        {/* [v274] 加了「导出 Word」后工具栏挤爆了：右侧按钮区 shrink-0 不让位，标题区
+            flex-1 min-w-0 就会被压到接近 0（实测「剧本管理 · 测试项目」竖排成三行）。
+            两道护栏：标题区给 min-w 兜底；h1 去掉 text-balance ——
+            它对应 CSS text-wrap:balance，会覆盖 truncate 的 white-space:nowrap，
+            正是「本该省略号却硬换行」的原因。 */}
+        <div className="flex-1 min-w-[150px] flex items-center gap-2">
           <Clapperboard className="h-4 w-4 text-primary shrink-0" />
-          <h1 className="text-lg font-bold truncate text-balance">剧本管理 · {project.name}</h1>
+          <h1 className="text-lg font-bold truncate" title={`剧本管理 · ${project.name}`}>剧本管理 · {project.name}</h1>
         </div>
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        {/* [v274] `[&>*]:shrink-0`：按钮区整体是 shrink-0，但内部按钮仍会被 flex 压缩 ——
+            实测 1500px 宽时末尾「编辑」被压成只剩一个图标。 */}
+        <div className="flex items-center gap-2 shrink-0 flex-wrap [&>*]:shrink-0">
           {/* v68(问题1): 设定集数可编辑；[v181] 不再限死 99 集 */}
           {editingEpisodes ? (
             <div className="flex items-center gap-1.5">
@@ -608,6 +626,29 @@ export const ScriptEditPage: React.FC = () => {
           <Button size="sm" onClick={() => setImportOpen(true)} disabled={generating}>
             <FileUp className="h-3.5 w-3.5 mr-1" /> 导入剧本
           </Button>
+          {/* [v274] 剧本版本历史：下拉里存档/回滚。回滚成功后重拉集-幕树，
+              让左侧目录和正文一起变成回滚后的内容（不重拉会出现「正文回来了、目录还是新的」）。 */}
+          <VersionHistoryButton projectId={project.id} kind="script" onRestored={() => void load()} />
+          {/* [v274] 导出剧本 Word —— 与「导入剧本」成对：导出的文件能被导入原样吃回去，
+              所以用户「导出→改→再导入」是闭环。下载由浏览器接管，成功不弹任何提示。 */}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={generating || exporting}
+            onClick={async () => {
+              setExporting(true);
+              try {
+                await api.exportScriptDocx(project.id);
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : '导出失败');
+              } finally {
+                setExporting(false);
+              }
+            }}
+          >
+            {exporting ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1" />}
+            导出 Word
+          </Button>
           {/* [B6] 视频拆解入口②：与「生成剧本」「导入剧本」并列，落库到当前项目 */}
           <Button variant="outline" size="sm" onClick={() => setReverseOpen(true)} disabled={generating}>
             <Film className="h-3.5 w-3.5 mr-1" /> 导入视频
@@ -620,6 +661,10 @@ export const ScriptEditPage: React.FC = () => {
             <Maximize2 className="h-3.5 w-3.5 mr-1" /> 编辑
           </Button>
         </div>
+      </div>
+      {/* [v281] 剧本标签（只读）：单独一行贴着标题行下沿。
+          空标签不渲染；超过 8 个折叠成「+N」，鼠标悬停可看全量（title）。 */}
+      <ScriptTagsRow tags={project.tags} className="px-4 md:px-6 pb-2.5 -mt-1.5" />
       </div>
 
       {/* [v175-复2] 两列区：p-3 与右侧任务栏容器的 p-3 对齐，保证卡片底边与任务列表卡片底边齐平 */}
@@ -820,6 +865,16 @@ export const ScriptEditPage: React.FC = () => {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-2"><Label>项目名称</Label><Input value={project.name} onChange={(e) => updateProject(project.id, { name: e.target.value })} /></div>
                     <div className="space-y-2"><Label>项目类型</Label><Input value={project.type} onChange={(e) => updateProject(project.id, { type: e.target.value as typeof project.type })} /></div>
+                  </div>
+                  {/* [v280] 剧本标签：多选 + 自由追加自定义文字，无硬性上限（建议 3~7）。
+                      数据来自后端 projects.tags —— 「AI 生成剧本」和「导入剧本识别」都会写进来，
+                      在这里改就是直接落库（走 updateProject 的静默回写）。 */}
+                  <div className="space-y-2">
+                    <Label>剧本标签</Label>
+                    <ScriptTagsEditor
+                      value={project.tags ?? []}
+                      onChange={(next) => updateProject(project.id, { tags: next })}
+                    />
                   </div>
                   <div className="space-y-2">
                     {/* [v162] 点10：一句话概括改为写项目级 projects.logline（原先寄生在 script.logline 上，

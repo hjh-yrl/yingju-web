@@ -19,6 +19,7 @@ import { ChannelBusyBanner } from '@/components/common/ChannelBusyBanner';
 /* [v258] 按钮内积分消耗标签（口径见 CostTag.tsx 顶部注释） */
 import { CREDIT_APPROX, CREDIT_UNIT, CostTag, videoUnit } from '@/components/common/CostTag';
 import { readGlobalChatModel } from '@/components/common/GlobalModelSelect';
+import { VersionHistoryButton } from '@/components/common/VersionHistoryButton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -1067,6 +1068,14 @@ export const StoryboardManagePage: React.FC = () => {
           <Button variant="outline" size="sm" onClick={() => setProjInfoOpen(true)}>
             <Film className="h-3.5 w-3.5 mr-1" />项目信息
           </Button>
+          {/* [v274] 分镜版本历史：回滚后重拉整页数据（镜头/画面状态都跟着回去） */}
+          {project && (
+            <VersionHistoryButton
+              projectId={project.id}
+              kind="storyboard"
+              onRestored={() => void load()}
+            />
+          )}
         </div>
       </div>
 

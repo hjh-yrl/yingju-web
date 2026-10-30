@@ -153,9 +153,17 @@ export interface PersonRole {
 }
 
 /* [v77] 视觉风格：system 系统预设（所有人可见）/ user 用户自建（仅本人可见） */
+/* [v280] 风格库分类。顺序即界面 Tab 顺序（全部 → 真人 → 3D → 2D → 自定义）。
+   后端只会存这三个值或空串，改动这里必须同步 VisualStyleService.normCategory。 */
+export const STYLE_CATEGORIES = ['真人', '3D', '2D'] as const;
+export type StyleCategory = (typeof STYLE_CATEGORIES)[number];
+
 export interface VisualStyle {
   id: string;
   scope: 'system' | 'user';
+  /* [v280] 风格分类：真人 / 3D / 2D；空串 = 未分类（只出现在「全部」里）。
+     后端只允许这三个值，脏值会被归一化成空串。 */
+  styleCategory?: StyleCategory | '';
   name: string;
   /* 风格定义：确认风格后拼进资产生成提示词（可为空 = 不强限定画面风格） */
   definition: string;
@@ -571,6 +579,10 @@ export interface Project {
      老数据（V18 迁移前）后端会回落返回合并值，前端无需特判。 */
   loglineOriginal?: string;
   backgroundOriginal?: string;
+  /* [v280] 剧本标签：多选、可自定义，由「AI 生成剧本」和「导入剧本识别」写入，用户可增删。
+     建议 3~7 个（太多会让 AI 判方向更飘），但没有硬性上限。
+     ⚠️ 与后端 projects.tags（json 数组）一一对应；老项目可能为 undefined。 */
+  tags?: string[];
   type: ProjectType;
   status: ProjectStatus;
   currentNode: WorkflowNodeId;
@@ -1101,4 +1113,217 @@ export interface DurationEstimate {
   targetDuration: number | null;
   /** estimatedSeconds / targetDuration - 1；没传 target 则 null */
   deviationRatio: number | null;
+}
+
+/* ================= [v274] 团队成员与权限 ================= */
+
+/** owner=团队所有者 / writer=编剧 / reviewer=审片 / viewer=只读 */
+export type TeamRole = 'owner' | 'writer' | 'reviewer' | 'viewer';
+
+export interface TeamMemberDto {
+  id: string;
+  userId: string;
+  username: string;
+  nickname: string;
+  /** 已脱敏（如 158****8874），后端不返回完整号码 */
+  phone: string;
+  role: TeamRole;
+  status: string;
+  joinedAt: string;
+}
+
+export interface TeamMembersResp {
+  members: TeamMemberDto[];
+  /** 我在团队里的角色 */
+  myRole: TeamRole;
+  /** 我能否邀请/改角色/移除 */
+  canManage: boolean;
+}
+
+/** 项目权限等级（GET /projects/{id}/access） */
+export interface ProjectAccess {
+  perm: 'NONE' | 'VIEW' | 'REVIEW' | 'EDIT' | 'MANAGE';
+  canView: boolean;
+  canReview: boolean;
+  canEdit: boolean;
+  canManage: boolean;
+}
+
+/* ================= [v274] 剧本 / 分镜 版本历史 ================= */
+
+export type VersionKind = 'script' | 'storyboard';
+
+/** source：manual=手动存档 / generate=生成前 / rewrite=重写前 / import=导入前 / rollback=回滚前自动存 */
+export type VersionSource = 'manual' | 'generate' | 'rewrite' | 'import' | 'rollback' | string;
+
+export interface VersionDto {
+  id: string;
+  kind: VersionKind;
+  versionNo: number;
+  itemCount: number;
+  /** 如「3 集 12 幕 64 条对白」「18 个分镜」 */
+  summary: string;
+  source: VersionSource;
+  createdAt: string;
+}
+
+export interface VersionsResp {
+  versions: VersionDto[];
+}
+
+/** 详情接口才带 snapshot（列表刻意不返回，避免几 MB JSON 全推前端） */
+export interface VersionDetail extends VersionDto {
+  snapshot: string;
+}
+
+/* ================= [v274] 系列剧 + 资产跨项目复用 ================= */
+
+export interface SeriesDto {
+  id: string;
+  name: string;
+  description: string;
+  /** 我对该系列下项目的可见数量（后端只统计我有权限的项目） */
+  projectCount: number;
+  createdAt: string;
+}
+
+export interface SeriesResp {
+  series: SeriesDto[];
+}
+
+export interface ProjectSeries {
+  projectId: string;
+  seriesId: string | null;
+  seriesName: string | null;
+}
+
+/** 可复用的源资产（只列根资产，子资产跟着一起拷） */
+export interface ReusableAsset {
+  id: string;
+  /** 后端存中文：人物 / 场地 / 道具 */
+  kind: AssetKind;
+  name: string;
+  imageUrl: string;
+  description: string;
+  /** 年龄段 / 造型子资产数量 */
+  childCount: number;
+  /** 子树里的图片数量 */
+  imageCount: number;
+  reviewStatus: string;
+  sourceProjectName: string;
+}
+
+export interface ReusableAssetsResp {
+  sourceProjectId: string;
+  sourceProjectName: string;
+  assets: ReusableAsset[];
+}
+
+export interface AssetReuseResp {
+  created: number;
+  skipped: number;
+  rootCount: number;
+  skippedNames: string[];
+}
+
+/* ================= [v274] 成片分享 ================= */
+
+/** 控制台侧的分享设置（没有分享过时接口返回 share: null） */
+export interface ShareLinkDto {
+  id: string;
+  projectId: string;
+  outputId: string | null;
+  title: string;
+  enabled: boolean;
+  expired: boolean;
+  viewCount: number;
+  createdAt: string;
+  expiresAt: string;
+  /** 相对路径 /s/{code}，前端拼上站点域名就是可发的链接 */
+  url: string;
+}
+
+/** 公开分享页里的成片 */
+export interface SharedOutput {
+  id: string;
+  episodeNo: number;
+  /** 可直接播放的地址 */
+  url: string;
+  /** 后端代理下载（带附件头，跨域也能存盘） */
+  downloadUrl: string;
+  durationMs: number;
+  clipCount: number;
+  createdAt: string;
+}
+
+export interface SharedPage {
+  code: string;
+  title: string;
+  projectName: string;
+  ownerName: string;
+  createdAt: string;
+  expiresAt: string;
+  outputs: SharedOutput[];
+}
+
+/* ---------------- [v275] 剧本导入：大模型理解 + 预览确认 ---------------- */
+
+/** 一条对白（旁白不进这里，与后端口径一致：旁白只进 content） */
+export interface ScriptDialogueDto {
+  speaker: string;
+  line: string;
+}
+
+/** 一幕。dn/io（日/夜、内/外）由后端按 content 重新推断，故不在契约里 */
+export interface ScriptSceneDto {
+  title: string;
+  content: string;
+  chars: string[];
+  props: string[];
+  dialogues: ScriptDialogueDto[];
+}
+
+export interface ScriptEpDto {
+  episodeNo: number;
+  title: string;
+  scenes: ScriptSceneDto[];
+}
+
+/** 整篇结构：预览拿到、确认时原样交回 */
+export interface ScriptBodyDto {
+  episodes: ScriptEpDto[];
+  /* [v280] 识别出的剧本标签（3~7 个为宜）。随 body 一起交回 commit，
+     所以预览里改过的标签能直接落库 —— 不依赖服务端会话。老缓存/正则识别可能是 undefined。 */
+  tags?: string[];
+}
+
+/** engine='regex' 行首规则命中；engine='ai' 用的是大模型理解 */
+export interface ScriptPreviewResp {
+  engine: 'regex' | 'ai';
+  aiNote: string;
+  totalEpisodes: number;
+  totalScenes: number;
+  totalDialogues: number;
+  totalChars: number;
+  totalProps: number;
+  unclassified: number;
+  totalLines: number;
+  errors: { line: number; reason: string }[];
+  warnings: string[];
+  /** 智能识别的真实 token 用量（走规则识别时恒为 0） */
+  aiTokens: number;
+  /** 本次实际扣的积分（AI 没被采用时后端已全额退回，这里为 0） */
+  aiCredits: number;
+  /** 本次操作后的真实余额（由后端回读，前端不再自己算） */
+  balance: number;
+  body: ScriptBodyDto;
+}
+
+export interface ScriptCommitReq {
+  projectId: string;
+  sourceName: string;
+  engine: 'regex' | 'ai';
+  body: ScriptBodyDto;
+  /** 不传 = 后端默认 true（与剧本页历史行为一致） */
+  autoAssets?: boolean;
 }

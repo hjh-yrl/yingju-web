@@ -1,6 +1,6 @@
-/* 个人设置页 — 账户信息 / 兑换码核销 */
+/* 个人设置页 — 账户信息 / 团队与权限 / 兑换码核销 */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, CalendarDays, Coins, Gift, KeyRound, Loader2, Save, ShieldCheck, User } from 'lucide-react';
+import { Building2, CalendarDays, Coins, Gift, KeyRound, Loader2, Save, ShieldCheck, User, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -8,6 +8,8 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+/* [v274] 团队成员与权限（编剧/审片/只读） */
+import { TeamMembersPanel } from '@/components/team/TeamMembersPanel';
 import { useApp } from '@/contexts/AppContext';
 import { api } from '@/services/api';
 import { toast } from 'sonner';
@@ -68,12 +70,14 @@ export const SettingsPage: React.FC = () => {
     <div className="p-4 md:p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-balance">个人设置</h1>
-        <p className="text-sm text-muted-foreground mt-1">账号信息、安全设置与兑换码核销</p>
+        <p className="text-sm text-muted-foreground mt-1">账号信息、团队与权限、兑换码核销</p>
       </div>
 
       <Tabs defaultValue="account">
         <TabsList>
           <TabsTrigger value="account"><User className="h-3.5 w-3.5 mr-1" />账户信息</TabsTrigger>
+          {/* [v274] 团队成员与权限 */}
+          <TabsTrigger value="team"><Users className="h-3.5 w-3.5 mr-1" />团队与权限</TabsTrigger>
           <TabsTrigger value="redeem"><Gift className="h-3.5 w-3.5 mr-1" />兑换码核销</TabsTrigger>
         </TabsList>
 
@@ -207,6 +211,11 @@ export const SettingsPage: React.FC = () => {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* [v274] 团队成员与权限 */}
+        <TabsContent value="team" className="mt-4">
+          <TeamMembersPanel />
         </TabsContent>
       </Tabs>
     </div>

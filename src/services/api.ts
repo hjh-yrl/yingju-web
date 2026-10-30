@@ -40,6 +40,27 @@ import type {
   WorkflowStage,
   Tenant,
   TenantUser,
+  /* [v274] 团队成员与权限 */
+  TeamMemberDto,
+  TeamMembersResp,
+  TeamRole,
+  ProjectAccess,
+  /* [v274] 剧本 / 分镜版本历史 */
+  VersionDto,
+  VersionDetail,
+  VersionsResp,
+  /* [v274] 系列剧 + 资产跨项目复用 */
+  AssetReuseResp,
+  ProjectSeries,
+  ReusableAsset,
+  ReusableAssetsResp,
+  SeriesDto,
+  SeriesResp,
+  ShareLinkDto,
+  SharedPage,
+  /* [v275] 剧本导入预览 / 确认 */
+  ScriptCommitReq,
+  ScriptPreviewResp,
   ThirdPartyLog,
   TimelineClip,
   User,
@@ -50,6 +71,9 @@ import type {
   VoicePresetSaveBody,  // [v236b]
   WorkflowNodeId,
 } from '@/types';
+/* [v278] 「项目统计变了」信号：步骤条的完成态来自 useApp().projects，而那份列表只在布局挂载时拉一次。
+   写接口成功后在这里统一广播一次 → 步骤条自动跟上（导入剧本后「下一步」立刻从剧本确认变成分镜制作）。 */
+import { affectsProjectStats, notifyProjectStatsChanged } from '@/services/projectStatsSignal';
 
 /* 本地联调（Java 后端 8080）用 VITE_API_BASE 覆盖；默认保持线上 /functions/v1/yingju-api 前缀 */
 const ENV_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '';
@@ -85,6 +109,8 @@ interface RequestOptions {
   headers?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal;
+  /** [v274] 公开接口：即使本地有 token 也不带（分享页对任何身份都一样，带错 token 反而会被 401 拦） */
+  anonymous?: boolean;
 }
 
 /* v44(任务1): 请求被取消（AbortController）的标记错误，调用方应静默忽略 */
@@ -95,7 +121,7 @@ async function request<T>(path: string, init?: RequestOptions): Promise<T> {
   /* multipart 上传（FormData）不设 Content-Type，交由浏览器自动带 boundary */
   const isForm = init?.body instanceof FormData;
   const headers: Record<string, string> = isForm ? {} : { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token && !init?.anonymous) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
     const { body, ...rest } = init ?? {};
@@ -119,6 +145,11 @@ async function request<T>(path: string, init?: RequestOptions): Promise<T> {
        裸 401/403/500/503 等一律保留 token，用户刷新或重试即可恢复，避免误登出 */
     if (res.status === 401 && data.code === 'AUTH_EXPIRED') tokenStore.clear();
     throw new ApiError(res.status, (data.error as string) || `请求失败（${res.status}）`, data.code as string | undefined, typeof data.retryAfter === 'number' ? data.retryAfter : undefined);
+  }
+  /* [v278] 写接口成功 → 广播「项目统计可能变了」。
+     只在**成功**后广播：失败时库没变，没必要让步骤条跟着拉一次列表。 */
+  if ((init?.method ?? 'GET').toUpperCase() !== 'GET' && affectsProjectStats(path)) {
+    notifyProjectStatsChanged();
   }
   return data as T;
 }
@@ -146,12 +177,85 @@ export const api = {
 
   me: () => request<User>('me'),
 
+  /* ========== [v274] 团队成员与权限 ========== */
+  /* 团队挂在租户上：加入团队 = 可访问该团队下全部项目，角色决定能做什么。
+     权限判据在服务端 TeamAccessService，前端这里只负责展示。 */
+  teamMembers: () => request<TeamMembersResp>('team/members'),
+  inviteTeamMember: (account: string, role: TeamRole) =>
+    request<TeamMemberDto>('team/members', { method: 'POST', body: { account, role } }),
+  updateTeamMemberRole: (memberId: string, role: TeamRole) =>
+    request<{ ok: boolean }>(`team/members/${memberId}/role`, { method: 'PUT', body: { role } }),
+  removeTeamMember: (memberId: string) =>
+    request<{ ok: boolean }>(`team/members/${memberId}`, { method: 'DELETE' }),
+  /** 我对某个项目的权限等级 —— 进页面拉一次，用来隐藏只读成员点不了的按钮 */
+  projectAccess: (projectId: string) => request<ProjectAccess>(`projects/${projectId}/access`),
   myTenant: () => request<{ tenant: Tenant | null }>('my-tenant'),
+
+  /* ========== [v274] 剧本 / 分镜 版本历史 ==========
+     快照存真实正文（剧本=episodes+scenes，分镜=shots+lenses），
+     回滚前服务端会自动存一条可逆点，所以「回滚」本身也能再回滚回去。 */
+  versions: (projectId: string, kind: 'script' | 'storyboard') =>
+    request<VersionsResp>(`projects/${projectId}/versions?kind=${kind}`),
+  createVersion: (projectId: string, kind: 'script' | 'storyboard') =>
+    request<VersionDto>(`projects/${projectId}/versions?kind=${kind}`, { method: 'POST' }),
+  versionDetail: (versionId: string) => request<VersionDetail>(`versions/${versionId}`),
+  rollbackVersion: (versionId: string) =>
+    request<VersionDto>(`versions/${versionId}/rollback`, { method: 'POST' }),
+  deleteVersion: (versionId: string) =>
+    request<{ ok: boolean }>(`versions/${versionId}`, { method: 'DELETE' }),
+
+  /* ========== [v274] 成片分享 ==========
+     控制台侧（需登录）生成/查看/关闭；公开侧 /s/{code} 凭随机码访问，不需要 token。 */
+  projectShare: (projectId: string) => request<{ share: ShareLinkDto | null }>(`projects/${projectId}/share`),
+  createProjectShare: (projectId: string, outputId?: string, expireDays = 7) =>
+    request<ShareLinkDto>(`projects/${projectId}/share`, { method: 'POST', body: { outputId, expireDays } }),
+  disableShare: (code: string) => request<{ ok: boolean }>(`shares/${code}`, { method: 'DELETE' }),
+  /* 公开页：即使本地存着 token 也不带（分享页对任何身份都一样） */
+  sharedPage: (code: string) => request<SharedPage>(`s/${code}`, { anonymous: true }),
+
+  /* ========== [v274] 系列剧 + 资产跨项目复用 ==========
+     系列只是分组（不参与权限）；复用是「拷行 + 共用图片 URL」，删文件由服务端判断还有没有人用。 */
+  series: () => request<SeriesResp>('series'),
+  createSeries: (name: string, description = '') =>
+    request<SeriesDto>('series', { method: 'POST', body: { name, description } }),
+  updateSeries: (id: string, name: string, description = '') =>
+    request<SeriesDto>(`series/${id}`, { method: 'PUT', body: { name, description } }),
+  deleteSeries: (id: string) => request<{ ok: boolean }>(`series/${id}`, { method: 'DELETE' }),
+  projectSeries: (projectId: string) => request<ProjectSeries>(`projects/${projectId}/series`),
+  setProjectSeries: (projectId: string, seriesId: string | null) =>
+    request<ProjectSeries>(`projects/${projectId}/series`, { method: 'PUT', body: { seriesId } }),
+  /** 同系列的其它项目 id —— 复用对话框用来把「上一季」排到最前并默认选中 */
+  seriesSiblings: (projectId: string) => request<{ ids: string[] }>(`projects/${projectId}/series-siblings`),
+  reuseCandidates: (sourceProjectId: string) =>
+    request<ReusableAssetsResp>(`assets/reuse-candidates?source_project_id=${sourceProjectId}`),
+  reuseAssets: (targetProjectId: string, sourceProjectId: string, assetIds: string[]) =>
+    request<AssetReuseResp>('assets/reuse', {
+      method: 'POST',
+      body: { targetProjectId, sourceProjectId, assetIds },
+    }),
 
   providers: () => request<{ providers: ModelProvider[] }>('providers'),
 
   /* ========== 项目 ========== */
-  projects: () => request<{ projects: Project[] }>('projects'),
+  /* [v274] 支持搜索/筛选/排序：参数全部可选，不传等价于原来的「按创建时间倒序」。
+     过滤放在服务端做（`background` 等长文本也在可搜范围内，且将来「成员可见项目」
+     的可见性判定必须和过滤在同一处，否则前端会拿到不该看的行）。 */
+  projects: (params?: {
+    keyword?: string;
+    status?: string;
+    type?: string;
+    sort?: 'createdAt' | 'updatedAt' | 'name';
+    order?: 'asc' | 'desc';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.type) qs.set('type', params.type);
+    if (params?.sort) qs.set('sort', params.sort);
+    if (params?.order) qs.set('order', params.order);
+    const q = qs.toString();
+    return request<{ projects: Project[] }>(`projects${q ? `?${q}` : ''}`);
+  },
 
   createProject: (name: string, type: Project['type'], totalEpisodes?: number, aspectRatio?: string, videoResolution?: string, needScript?: boolean) =>
     request<{ project: Project }>('projects', { method: 'POST', body: { name, type, totalEpisodes, aspectRatio, videoResolution, needScript } }),
@@ -261,6 +365,20 @@ export const api = {
     fd.append('file', file);
     return request<{ success: boolean; totalEpisodes: number; totalScenes: number; episodes: Episode[]; autoAssetStarted?: boolean; autoAssetWarning?: string; errors?: { line: number; reason: string }[] }>('script/import', { method: 'POST', body: fd, headers: {} });
   },
+  /* [v275] 两段式导入：preview 只识别不落库（可能调大模型，10~60s），commit 才写库。
+     preview 把完整结构放在 body 里返回，commit 时原样交回 —— 后端不存会话，
+     服务重启/多实例都不影响，也方便以后支持「预览里手改两行再导入」。 */
+  importScriptPreview: (projectId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('project_id', projectId);
+    fd.append('file', file);
+    return request<ScriptPreviewResp>('script/import/preview', { method: 'POST', body: fd, headers: {} });
+  },
+  /** [v279] 粘贴文字导入的识别预览：与文件导入走同一条识别链，只是原文从请求体来 */
+  importScriptPreviewText: (projectId: string, text: string) =>
+    request<ScriptPreviewResp>('script/import/preview-text', { method: 'POST', body: { projectId, text } }),
+  importScriptCommit: (req: ScriptCommitReq) =>
+    request<{ success: boolean; totalEpisodes: number; totalScenes: number; episodes: Episode[]; autoAssetStarted?: boolean; autoAssetWarning?: string; errors?: { line: number; reason: string }[] }>('script/import/commit', { method: 'POST', body: req }),
   /* [B6] 视频拆解（外链/上传 → 预览 → 确认落库） */
   videoReverseUpload: (file: File) => {
     const fd = new FormData();
@@ -371,6 +489,29 @@ export const api = {
     a.click();
     URL.revokeObjectURL(url);
   },
+  /* [v274] 导出剧本为 Word。文件名优先用后端 Content-Disposition 里的 filename*（含项目名），
+     拿不到再退回本地兜底名 —— 浏览器对非 ASCII 文件名的处理各家不一，别硬拼。 */
+  exportScriptDocx: async (projectId: string, episodeIds?: string[]): Promise<void> => {
+    const token = tokenStore.get();
+    const qs = episodeIds && episodeIds.length ? `?episodeIds=${encodeURIComponent(episodeIds.join(','))}` : '';
+    const res = await fetch(`${BASE}/projects/${projectId}/script/export${qs}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, '剧本导出失败，请稍后重试');
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+    let name = '剧本.docx';
+    if (m?.[1]) {
+      try { name = decodeURIComponent(m[1]); } catch { /* 保持兜底名 */ }
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   listAssets: (scope: 'my' | 'public' | 'all', kind?: AssetKind, projectId?: string, roleId?: string) =>
     request<{ assets: Asset[] }>(`assets?scope=${scope}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}${roleId ? `&role_id=${encodeURIComponent(roleId)}` : ''}`),
   /* [v153b] 项目内「资产图 url → 名称/类型」轻量索引：视频制作面板回显参考图时精确分组用 */
@@ -419,11 +560,12 @@ export const api = {
     }>(`assets/${assetId}/reverse-look`, { method: 'POST', body }),
 
   /* ---------------- [v77] 视觉风格 ---------------- */
-  /** 列表：scope=system 系统预设 | user 我的风格 */
-  listVisualStyles: (scope: 'system' | 'user') =>
+  /** 列表：scope=system 系统预设 | user 我的风格 | all 系统+我的（[v280] 面板分类 Tab 用这一档，
+      一次请求拿到全量才能让「全部」的数量与各分类数量对得上，避免两次请求之间状态不一致） */
+  listVisualStyles: (scope: 'system' | 'user' | 'all') =>
     request<{ styles: VisualStyle[] }>(`visual-styles?scope=${scope}`),
-  /** 新建我的风格（name 必填，definition/imageUrl 可选） */
-  createVisualStyle: (body: { name: string; definition?: string; imageUrl?: string }) =>
+  /** 新建我的风格（name 必填，definition/imageUrl/styleCategory 可选） */
+  createVisualStyle: (body: { name: string; definition?: string; imageUrl?: string; styleCategory?: string }) =>
     request<VisualStyle>('visual-styles', { method: 'POST', body }),
   deleteVisualStyle: (id: string) =>
     request<{ ok: boolean; affected: number }>(`visual-styles/${id}`, { method: 'DELETE' }),
@@ -442,10 +584,10 @@ export const api = {
   /** 系统风格列表（scope=system 全部） */
   adminListVisualStyles: () => request<{ styles: VisualStyle[] }>('admin/visual-styles'),
   /** 新建系统风格 */
-  adminCreateVisualStyle: (body: { name: string; definition?: string; imageUrl?: string; sortNo?: number }) =>
+  adminCreateVisualStyle: (body: { name: string; definition?: string; imageUrl?: string; sortNo?: number; styleCategory?: string }) =>
     request<VisualStyle>('admin/visual-styles', { method: 'POST', body }),
   /** 更新系统风格 */
-  adminUpdateVisualStyle: (id: string, body: { name: string; definition?: string; imageUrl?: string; sortNo?: number }) =>
+  adminUpdateVisualStyle: (id: string, body: { name: string; definition?: string; imageUrl?: string; sortNo?: number; styleCategory?: string }) =>
     request<VisualStyle>(`admin/visual-styles/${id}`, { method: 'PUT', body }),
   /** 删除系统风格 */
   adminDeleteVisualStyle: (id: string) =>

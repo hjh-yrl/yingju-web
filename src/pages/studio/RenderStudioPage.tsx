@@ -15,11 +15,12 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, ArrowLeftFromLine, ArrowRightFromLine, AudioLines, CheckCircle2, Download, Film,
   Layers, Loader2, Magnet, Maximize2, Pause, Play, RefreshCw, Save, Scissors, Search,
-  SkipBack, SkipForward, Sparkles, Square, Trash2, Volume2, VolumeX, Wand2, XCircle, ZoomIn,
+  Share2, SkipBack, SkipForward, Sparkles, Square, Trash2, Volume2, VolumeX, Wand2, XCircle, ZoomIn,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ShareDialog } from '@/components/studio/ShareDialog';   /* [v274] 成片分享 */
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -159,6 +160,8 @@ export const RenderStudioPage: React.FC = () => {
 
   /* ---------- 成片记录 ---------- */
   const [outputs, setOutputs] = useState<RenderOutputItem[]>([]);
+  /* [v274] 分享弹窗（项目级：分享后可看全部成片） */
+  const [shareOpen, setShareOpen] = useState(false);
   const [assembling, setAssembling] = useState(false);
   const pollRef = useRef<number | null>(null);
 
@@ -1027,6 +1030,16 @@ export const RenderStudioPage: React.FC = () => {
             <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
             <span className="text-sm font-semibold">成片</span>
             <Badge variant="secondary" className="ml-auto h-5 shrink-0 px-1.5 text-xs">{outputs.length}</Badge>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              data-testid="share-open"
+              onClick={() => setShareOpen(true)}
+              title="分享成片（生成公开链接，对方免登录可播放/下载）"
+            >
+              <Share2 className="h-3 w-3" />
+            </Button>
             <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => void loadOutputs()} title="刷新成片列表">
               <RefreshCw className="h-3 w-3" />
             </Button>
@@ -1307,6 +1320,11 @@ export const RenderStudioPage: React.FC = () => {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* [v274] 分享成片：生成公开链接（对方免登录可播放/下载） */}
+      {project && (
+        <ShareDialog open={shareOpen} onOpenChange={setShareOpen} projectId={project.id} />
+      )}
     </div>
   );
 };

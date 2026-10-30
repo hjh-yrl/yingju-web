@@ -1,6 +1,7 @@
 /* 项目列表页(工作台首页) */
 
 import {
+  ArrowDownWideNarrow,
   Boxes,
   ChevronDown,
   Clapperboard,
@@ -11,8 +12,10 @@ import {
   Mic,
   MonitorSmartphone,
   Plus,
+  Search,
   Settings2,
   Trash2,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -48,7 +51,17 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+/* [v274] 项目列表筛选/排序选择器 */
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useApp } from '@/contexts/AppContext';
+/* [v274] 搜索输入防抖（每敲一个字都打后端没必要） */
+import { useDebounce } from '@/hooks/use-debounce';
 /* [v257] 空状态里的「问 AI 助手」示例问题（点一下直接发给右下角助手） */
 import { AskAssistantChip } from '@/components/common/AskAssistant';
 /* [v260] 项目进度判据（与顶部步骤条、项目总览共用同一份） */
@@ -107,7 +120,9 @@ const PRESETS: Array<{
 ];
 
 export const DashboardPage: React.FC = () => {
-  const { projects, currentUser, createProject, deleteProject, transactions, refreshProjects } = useApp();
+  /* [v274] 不再解构 currentUser：列表过滤已交给后端，前端按 ownerId 二次过滤会把
+     将来「我是成员但不是 owner」的项目挡在外面。 */
+  const { projects, createProject, deleteProject, transactions, refreshProjects } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [open, setOpen] = useState(false);
@@ -208,7 +223,47 @@ export const DashboardPage: React.FC = () => {
     setEditSaving(false);
   };
 
-  const myProjects = projects.filter((p) => p.ownerId === currentUser?.id);
+  /* [v274] 项目列表搜索 / 筛选 / 排序 —— 数据源是后端，不是全局 projects 的内存过滤。
+     🔴 刻意**不把 `projects` 放进 effect 依赖**：`updateProject` 是乐观更新（先改本地再落后端），
+     若依赖了 projects，改完名字会立刻再拉一次 GET，而后端 PATCH 可能还没落库 →
+     界面闪回旧名字。所以刷新只由「筛选条件变化」和本地的 reloadKey 驱动。 */
+  const [kwInput, setKwInput] = useState('');
+  const kw = useDebounce(kwInput, 300);
+  const [filterStatus, setFilterStatus] = useState<'all' | Project['status']>('all');
+  const [filterType, setFilterType] = useState<string>('all');
+  const [sortKey, setSortKey] = useState<'createdAt' | 'updatedAt' | 'name'>('createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [servedList, setServedList] = useState<Project[] | null>(null);
+  const [listReloadKey, setListReloadKey] = useState(0);
+
+  const hasFilter = kw.trim() !== '' || filterStatus !== 'all' || filterType !== 'all';
+
+  useEffect(() => {
+    let dead = false;
+    api
+      .projects({
+        keyword: kw.trim() || undefined,
+        status: filterStatus === 'all' ? undefined : filterStatus,
+        type: filterType === 'all' ? undefined : filterType,
+        sort: sortKey,
+        order: sortOrder,
+      })
+      .then((r) => {
+        if (!dead) setServedList(r.projects);
+      })
+      .catch(() => {
+        /* 失败时保留上一次结果，不要清空列表（清空会让用户以为项目没了） */
+      });
+    return () => {
+      dead = true;
+    };
+  }, [kw, filterStatus, filterType, sortKey, sortOrder, listReloadKey]);
+
+  /* 后端返回的已是「我可见的项目」，不再按 ownerId 前端二次过滤（[v274] 原写过
+     `projects.filter(p => p.ownerId === currentUser?.id)`，接团队成员后会屏蔽成员项目）。
+     首帧 servedList 为 null 时用全局缓存兜底，避免列表闪一下空白。 */
+  const myProjects = servedList ?? projects;
+  const noProjectAtAll = projects.length === 0;
 
   /* [v257] 选中模板 → 一次性把 4 个字段填好并收起高级设置（用户不用再答那 4 道题）。
      选「自定义」不清空已填值，只是把高级设置展开让用户自己改。 */
@@ -551,8 +606,98 @@ export const DashboardPage: React.FC = () => {
 
       {/* [v176-需求3] 删数据概览条：移除「我的项目 / 制作中 / 积分余额 / 近期消耗」四块 */}
 
+      {/* [v274] 项目列表工具条：搜索 / 筛选 / 排序。
+          完全没有任何项目时不渲染（新用户看到搜索框只会疑惑「我什么都没有搜什么」）。 */}
+      {!noProjectAtAll && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] max-w-sm flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={kwInput}
+              onChange={(e) => setKwInput(e.target.value)}
+              placeholder="搜索项目名称或一句话概括"
+              className="pr-9 pl-9"
+              aria-label="搜索项目"
+            />
+            {kwInput && (
+              <button
+                type="button"
+                onClick={() => setKwInput('')}
+                aria-label="清空搜索"
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <Select value={filterStatus} onValueChange={(v) => setFilterStatus(v as 'all' | Project['status'])}>
+            <SelectTrigger className="w-[120px]" aria-label="按状态筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部状态</SelectItem>
+              <SelectItem value="draft">草稿</SelectItem>
+              <SelectItem value="producing">制作中</SelectItem>
+              <SelectItem value="completed">已完成</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={filterType} onValueChange={setFilterType}>
+            <SelectTrigger className="w-[110px]" aria-label="按类型筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部类型</SelectItem>
+              <SelectItem value="短剧">短剧</SelectItem>
+              <SelectItem value="漫剧">漫剧</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={`${sortKey}-${sortOrder}`}
+            onValueChange={(v) => {
+              const [k, o] = v.split('-');
+              setSortKey(k as 'createdAt' | 'updatedAt' | 'name');
+              setSortOrder(o as 'asc' | 'desc');
+            }}
+          >
+            <SelectTrigger className="w-[150px]" aria-label="排序方式">
+              <ArrowDownWideNarrow className="mr-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="createdAt-desc">最新创建</SelectItem>
+              <SelectItem value="createdAt-asc">最早创建</SelectItem>
+              <SelectItem value="updatedAt-desc">最近更新</SelectItem>
+              <SelectItem value="name-asc">名称正序</SelectItem>
+              <SelectItem value="name-desc">名称倒序</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {hasFilter && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={() => {
+                setKwInput('');
+                setFilterStatus('all');
+                setFilterType('all');
+              }}
+            >
+              清空筛选
+            </Button>
+          )}
+
+          <span className="ml-auto text-xs text-muted-foreground">
+            共 {myProjects.length} 个项目
+          </span>
+        </div>
+      )}
+
       {/* 项目卡片网格 */}
-      {myProjects.length === 0 ? (
+      {noProjectAtAll ? (
         /* [v257] 空状态从「一句灰字」改成决策卡：
            ① 一个明确主按钮（原来只写了「点击新建项目」，等于让用户自己去右上角找）
            ② 两条可点的 AI 助手示例问题（新用户不会想到右下角悬浮球能干活） */
@@ -579,6 +724,26 @@ export const DashboardPage: React.FC = () => {
                 />
               </div>
             </div>
+          </CardContent>
+        </Card>
+      ) : myProjects.length === 0 ? (
+        /* [v274] 有项目但筛出来为空 —— 与「一个新项目都没有」是两回事，
+           这里绝不能复用上面那张「新建第一个项目」的决策卡（会让人误以为数据丢了）。 */
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
+            <Search className="h-8 w-8 text-muted-foreground/50" />
+            <p className="text-sm text-muted-foreground">没有符合当前条件的项目</p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setKwInput('');
+                setFilterStatus('all');
+                setFilterType('all');
+              }}
+            >
+              清空筛选条件
+            </Button>
           </CardContent>
         </Card>
       ) : (
@@ -615,7 +780,12 @@ export const DashboardPage: React.FC = () => {
                           <AlertDialogCancel>取消</AlertDialogCancel>
                           <AlertDialogAction
                             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                            onClick={() => deleteProject(p.id)}
+                            /* [v274] 删除接口没有返回值可供本地 remove 后自洽 —— 列表数据源是后端，
+                               必须显式触发一次重拉，否则刚删的卡片还挂在页面上。 */
+                            onClick={async () => {
+                              await deleteProject(p.id);
+                              setListReloadKey((k) => k + 1);
+                            }}
                           >
                             确认删除
                           </AlertDialogAction>

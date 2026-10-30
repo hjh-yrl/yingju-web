@@ -11,6 +11,8 @@ import { Link, useParams } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+/* [v281] 页头只读标签行（编辑入口在 剧本信息 → 基本信息） */
+import { ScriptTagsRow } from '@/components/scripts/ScriptTagsRow';
 import { useApp } from '@/contexts/AppContext';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
@@ -146,6 +148,10 @@ export const StudioPage: React.FC = () => {
             {/* [v260] 原来这里有个「剧本管理」快捷按钮 —— 已删：顶部步骤条的「剧本确认」
                 就是同一个入口，且还带完成态。项目信息行只留名称与属性即可。 */}
           </div>
+          {/* [v281] 剧本标签（只读）：位置与参考图一致 —— 项目标题 / 集数·比例·分辨率 这一行下面。
+              空标签时整行不渲染，不会在这里留一条空白。标签来源是「AI 生成剧本」与「导入剧本识别」，
+              用户手改入口仍在 剧本信息 → 基本信息。 */}
+          <ScriptTagsRow tags={project.tags} className="-mt-2" />
           {/* [v260] 原来这里有一条 v257 加的「下一步」高亮条 —— 现已删除：
               顶部 ProjectStepBar 常驻在同位置（且有完成态和右侧「下一步」按钮），
               一屏出现两个「下一步」只会让人犹豫点哪个。这里只留 4 张阶段详情卡。 */}

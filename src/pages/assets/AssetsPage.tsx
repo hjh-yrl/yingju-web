@@ -18,6 +18,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { ReuseAssetsDialog } from '@/components/assets/ReuseAssetsDialog';  /* [v274] 跨项目复用 */
 import { insertOptimisticAssetTask, refreshTasksNow } from '@/hooks/useTaskCenter'; // [v162] 自动生成后立刻挂到任务列表 / [v162e-5] 毫秒级乐观插入
 import { handleGenerateError } from '@/lib/apiError';
 import { cn, getScrollContainer, scrollContainerToElement, scrollContainerToTop } from '@/lib/utils';
@@ -146,6 +147,8 @@ export const AssetsPage: React.FC = () => {
   const [extractOpen, setExtractOpen] = useState(false);
   const [extractProjectId, setExtractProjectId] = useState('');
   const [extractStarting, setExtractStarting] = useState(false);
+  /* [v274] 跨项目复用对话框 */
+  const [reuseOpen, setReuseOpen] = useState(false);
   /* v68: 资产按项目筛选 */
   const [searchParams] = useSearchParams();
   const [projectFilter, setProjectFilter] = useState(searchParams.get('projectId') ?? '');
@@ -1208,13 +1211,19 @@ export const AssetsPage: React.FC = () => {
       <div ref={contentRef} className={cn('min-w-0 flex-1 space-y-6 lg:pr-1', studioAsset ? 'hidden' : 'lg:overflow-y-auto')}>
       {/* 页头 */}
       <div className="flex flex-col md:flex-row md:items-center gap-3">
-        <div className="flex-1 min-w-0">
+        {/* [v274] 🔴 这里必须给最小宽度：标题区是 flex-1（basis 0），按钮区 basis = max-content，
+            两边 shrink 都是 1 但「basis 之和 < 容器」时根本不触发收缩 —— 结果按钮拿走全部宽度，
+            描述只剩 ~20px（实测每行 1 个字）。加 min-w 让按钮不得不换行。 */}
+        <div className="flex-1 min-w-0 md:min-w-[280px]">
           <h1 className="text-2xl font-bold text-balance">资产库</h1>
           <p className="text-sm text-muted-foreground mt-1">
             集中管理场地 / 人物 / 道具资产，个人资产可申请公开供全平台引用
           </p>
         </div>
-        <div className="flex gap-2 shrink-0">
+        {/* [v274] 加了「跨项目复用」后这里到 6 个按钮：原来的 shrink-0 会死守最大宽度，
+            把左边描述压成一条竖排细条（实测 1080px 下「集中管理场地 / 人物 / 道具资产…」每行只剩 3 字）。
+            现在允许收缩 + 换行，窄屏时按钮排到第二行，描述保持可读。 */}
+        <div className="flex flex-wrap items-center gap-2 md:justify-end md:min-w-0">
           <Button variant="outline" onClick={() => document.getElementById('asset-upload-input')?.click()}>
             <Upload className="h-4 w-4 mr-2" /> 上传
           </Button>
@@ -1234,6 +1243,10 @@ export const AssetsPage: React.FC = () => {
             setExtractOpen(true);
           }}>
             <Boxes className="h-4 w-4 mr-2" /> 资产抽取
+          </Button>
+          {/* [v274] 跨项目复用：系列剧第二季直接搬上一季的角色造型（含年龄段/造型/参考图） */}
+          <Button variant="outline" data-testid="asset-reuse-open" onClick={() => setReuseOpen(true)}>
+            <FolderInput className="h-4 w-4 mr-2" /> 跨项目复用
           </Button>
           {/* [v212] 新增资产（手工建记录，不调模型）：放在「生成资产」左边 */}
           <Button variant="outline" data-testid="asset-add-manual" onClick={openManualAdd}>
@@ -2472,6 +2485,15 @@ export const AssetsPage: React.FC = () => {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* [v274] 跨项目复用（系列剧共享角色造型）：成功后重拉资产列表，不弹提示 */}
+      <ReuseAssetsDialog
+        open={reuseOpen}
+        onOpenChange={setReuseOpen}
+        defaultTargetProjectId={projectFilter}
+        projects={projects}
+        onReused={() => void load()}
+      />
     </>
   );
 };

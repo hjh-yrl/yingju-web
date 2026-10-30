@@ -1080,7 +1080,30 @@ export const AssistantDock: React.FC<{
         const pid = cr.project?.id;
         if (!pid) throw new Error('项目创建失败，没拿到项目 ID');
         try {
-          const ir = await api.importScript(pid, script.file, wantAssets);
+          /* [v275] 先走老的 /script/import（纯正则，快且确定）；
+             抛错说明这份剧本不是模板格式、正则以一行都没认出集来 —— 这时才用「预览 + 确认」通道，
+             让后端拿大模型理解剧本。两条路落库是同一条后端链路，区别只在「谁来解析」。
+             为什么不在助手侧恒走 AI：模板剧本恒走正则 = 零 token、零延迟，助手拖一份 20 集的剧本
+             不该为了让模型读一遍白等一分钟。 */
+          let ir;
+          try {
+            ir = await api.importScript(pid, script.file, wantAssets);
+          } catch (eRegex) {
+            let pv;
+            try {
+              pv = await api.importScriptPreview(pid, script.file);
+            } catch {
+              /* 连大模型也认不出来 → 报原始错误（「未解析到任何分集标记…」比 AI 的兜底文案更有指引性） */
+              throw eRegex;
+            }
+            ir = await api.importScriptCommit({
+              projectId: pid,
+              sourceName: script.file.name,
+              engine: pv.engine,
+              body: pv.body,
+              autoAssets: wantAssets,
+            });
+          }
           const seg =
             `项目「${name}」已建好，剧本导入 ${ir.totalEpisodes} 集 / ${ir.totalScenes} 幕` +
             (wantAssets

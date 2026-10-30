@@ -1,6 +1,7 @@
-/* [v78] admin 系统风格库管理：上传/生成/编辑/删除系统预设风格封面 */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ImagePlus, Loader2, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+/* [v78] admin 系统风格库管理：上传/生成/编辑/删除系统预设风格封面
+   [v280] 按分类细化：全部 / 真人 / 3D / 2D 四个筛选 Tab + 名称搜索，新增/编辑时可指定分类 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ImagePlus, Loader2, Palette, Pencil, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -17,17 +18,25 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { api } from '@/services/api';
-import type { VisualStyle } from '@/types';
+import { cn } from '@/lib/utils';
+import { STYLE_CATEGORIES, type VisualStyle } from '@/types';
 
 interface StyleForm {
   name: string;
   definition: string;
   imageUrl: string;
+  /* [v280] 分类：'' = 未分类（只出现在「全部」里） */
+  styleCategory: string;
 }
 
-const EMPTY_FORM: StyleForm = { name: '', definition: '', imageUrl: '' };
+const EMPTY_FORM: StyleForm = { name: '', definition: '', imageUrl: '', styleCategory: '' };
+
+/** 分类筛选值：'全部' 是伪分类，其余直接对应 styleCategory */
+type CategoryTab = '全部' | (typeof STYLE_CATEGORIES)[number];
+const CATEGORY_TABS: CategoryTab[] = ['全部', ...STYLE_CATEGORIES];
 
 export const StyleLibraryPage: React.FC = () => {
   const [styles, setStyles] = useState<VisualStyle[]>([]);
@@ -38,7 +47,30 @@ export const StyleLibraryPage: React.FC = () => {
   const [editing, setEditing] = useState<VisualStyle | null>(null);
   const [form, setForm] = useState<StyleForm>(EMPTY_FORM);
   const [deleteTarget, setDeleteTarget] = useState<VisualStyle | null>(null);
+  /* [v280] 分类筛选 + 搜索：都在前端做 —— 系统风格是运营维护的少量数据（几十条量级），
+     走接口过滤反而要多一次往返，且切换 Tab 时数量会闪一下。 */
+  const [catTab, setCatTab] = useState<CategoryTab>('全部');
+  const [keyword, setKeyword] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const catCount = useMemo(() => {
+    const m: Record<string, number> = { 全部: styles.length };
+    for (const c of STYLE_CATEGORIES) m[c] = 0;
+    for (const s of styles) {
+      const c = s.styleCategory ?? '';
+      if (c) m[c] = (m[c] ?? 0) + 1;
+    }
+    return m;
+  }, [styles]);
+
+  const visible = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return styles.filter((s) => {
+      if (catTab !== '全部' && (s.styleCategory ?? '') !== catTab) return false;
+      if (!kw) return true;
+      return s.name.toLowerCase().includes(kw) || (s.definition ?? '').toLowerCase().includes(kw);
+    });
+  }, [styles, catTab, keyword]);
 
   const load = useCallback(async () => {
     try {
@@ -63,7 +95,12 @@ export const StyleLibraryPage: React.FC = () => {
 
   const openEdit = (s: VisualStyle) => {
     setEditing(s);
-    setForm({ name: s.name, definition: s.definition ?? '', imageUrl: s.imageUrl ?? '' });
+    setForm({
+      name: s.name,
+      definition: s.definition ?? '',
+      imageUrl: s.imageUrl ?? '',
+      styleCategory: s.styleCategory ?? '',
+    });
     setDialogOpen(true);
   };
 
@@ -80,6 +117,7 @@ export const StyleLibraryPage: React.FC = () => {
           definition: form.definition.trim(),
           imageUrl: form.imageUrl,
           sortNo: editing.sortNo,
+          styleCategory: form.styleCategory,
         });
         toast.success(`「${form.name.trim()}」更新成功`);
       } else {
@@ -87,6 +125,7 @@ export const StyleLibraryPage: React.FC = () => {
           name: form.name.trim(),
           definition: form.definition.trim(),
           imageUrl: form.imageUrl,
+          styleCategory: form.styleCategory,
         });
         toast.success(`「${form.name.trim()}」已加入系统风格库`);
       }
@@ -158,6 +197,39 @@ export const StyleLibraryPage: React.FC = () => {
         </div>
       </div>
 
+      {/* [v280] 分类筛选 + 搜索：与用户端「视觉风格」面板的 Tab 口径一致（全部/真人/3D/2D），
+          运营在这里按分类巡检封面，用户在面板里按分类挑风格，两边看到的是同一套分类。 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-1" data-testid="style-cat-tabs">
+          {CATEGORY_TABS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              data-testid={`style-cat-${c}`}
+              onClick={() => setCatTab(c)}
+              className={cn(
+                'rounded-md px-3 py-1 text-sm transition-colors',
+                catTab === c
+                  ? 'bg-background font-semibold text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {c} <span className="ml-0.5 text-xs text-muted-foreground">{catCount[c] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+        <div className="relative ml-auto w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="搜索风格名称 / 定义"
+            className="h-9 pl-8"
+            data-testid="style-search"
+          />
+        </div>
+      </div>
+
       {loading ? (
         <div className="flex items-center justify-center py-20 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" /> 加载中…
@@ -166,9 +238,16 @@ export const StyleLibraryPage: React.FC = () => {
         <div className="rounded-xl border border-dashed p-16 text-center text-muted-foreground">
           暂无系统风格，点击右上角「新增风格」开始创建
         </div>
+      ) : visible.length === 0 ? (
+        /* [v280] 区分「一条都没有」和「筛选后没有」：原来只有前者，筛空后界面会变成一片空白，
+           用户会以为风格被删了 */
+        <div className="rounded-xl border border-dashed p-16 text-center text-muted-foreground" data-testid="style-filter-empty">
+          {catTab === '全部' ? '没有匹配的风格' : `「${catTab}」分类下暂无风格`}
+          {keyword.trim() ? `（关键词：${keyword.trim()}）` : ''}
+        </div>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-          {styles.map((s) => (
+          {visible.map((s) => (
             <Card key={s.id} className="overflow-hidden" data-testid={`style-card-${s.id}`}>
               <div className="relative aspect-[9/16] bg-muted flex items-center justify-center">
                 {s.imageUrl ? (
@@ -196,6 +275,16 @@ export const StyleLibraryPage: React.FC = () => {
               <CardContent className="p-3">
                 <div className="flex items-center gap-2">
                   <span className="font-semibold truncate flex-1">{s.name}</span>
+                  {/* [v280] 分类角标：一屏看过去就知道哪个还没归类 / 归错了 */}
+                  <span
+                    className={cn(
+                      'shrink-0 rounded px-1.5 py-[1px] text-[10px]',
+                      s.styleCategory ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground',
+                    )}
+                    data-testid={`style-cat-badge-${s.id}`}
+                  >
+                    {s.styleCategory || '未分类'}
+                  </span>
                   <span className="text-[10px] text-muted-foreground shrink-0">#{s.sortNo ?? 0}</span>
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground line-clamp-2 min-h-[2rem]">
@@ -241,6 +330,27 @@ export const StyleLibraryPage: React.FC = () => {
                 placeholder="如：仿真人 / 2D 动画"
                 data-testid="style-name-input"
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label>风格分类</Label>
+              {/* [v280] 必选其一或显式选「未分类」：留空会让风格只出现在「全部」里，
+                  用户在「3D」Tab 下永远找不到它 */}
+              <Select
+                value={form.styleCategory || '__none__'}
+                onValueChange={(v) => setForm((p) => ({ ...p, styleCategory: v === '__none__' ? '' : v }))}
+              >
+                <SelectTrigger data-testid="style-category-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STYLE_CATEGORIES.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__none__">未分类</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label>风格定义</Label>

@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useApp } from '@/contexts/AppContext';
 import { useTaskCenter } from '@/hooks/useTaskCenter';
+import { onProjectStatsChanged, notifyProjectStatsChanged } from '@/services/projectStatsSignal';
 import { cn } from '@/lib/utils';
 
 /* v32: 移除「生产流水线」导航项（流水线页已删除） */
@@ -49,7 +50,7 @@ import { cn } from '@/lib/utils';
    步骤定义/完成判据统一在 lib/projectProgress.ts，这里不再保留第二份。 */
 
 export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
-  const { projects } = useApp();
+  const { projects, refreshProjects } = useApp();
   const location = useLocation();
   const navigate = useNavigate();
   /* [v133j] Logo 图片地址：从 localStorage 读取，后台可配置（yingju_site_logo） */
@@ -99,6 +100,27 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
   }, [location.pathname, location.search]);
 
   const showStepBar = inProjectPage && Boolean(selectedProject);
+
+  /* [v278] 步骤条实时化 —— 用户原话：「导入完剧本之后，上面的下一步还是在剧本确认，
+     然后我重新进项目的时候下一步又到分镜制作了，能实时刷新吗」。
+     🔴 根因：步骤条的完成态来自 useApp().projects，那份列表只在布局挂载时拉一次；
+        导入/生成/拆解只改库，没人重拉列表 → 一直显示旧快照，直到重新进项目（重新挂载）才对。
+     修法：api.request 在**会改统计的写接口**成功后广播一次信号，这里收到就重拉项目列表。
+     判据不在这里另写一份：仍走 lib/projectProgress 的 deriveStages，只把数据刷新变实时。 */
+  useEffect(
+    () => onProjectStatsChanged(() => { void refreshProjects(); }),
+    [refreshProjects],
+  );
+
+  /* [v278] 后台任务完成也要跟上：出图 / 生成视频 / 一键流水线 / 导出都是**后端**在跑，
+     浏览器中途不写任何接口，如果只靠上面那条「写接口广播」，任务跑完了步骤条还是不动。
+     task center 在 running→done 时已经会派发 `yingju:task-change`（分镜/资产/剧本页都在用它刷新），
+     这里复用同一个事件，走同一套合并窗口，不新增轮询。 */
+  useEffect(() => {
+    const onTaskChanged = () => notifyProjectStatsChanged();
+    window.addEventListener('yingju:task-change', onTaskChanged);
+    return () => window.removeEventListener('yingju:task-change', onTaskChanged);
+  }, []);
 
   /* [v244] 修 bug（用户报：「项目列表点『继续创作』进去 → 再点上方『项目列表』，
      选中的项目无缘无故变了」）。
