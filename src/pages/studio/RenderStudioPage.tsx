@@ -40,6 +40,9 @@ interface ClipItem extends TimelineClip {
 }
 
 const MIN_CLIP_SEC = 0.5;
+
+/* [v284] 合成中轮询档位：进度在走 → 2s；连续无变化 → 5s → 10s 封顶（详见轮询 useEffect 注释） */
+const POLL_STEPS = [2000, 5000, 10000];
 /* [v59b] 配音参数（与工作流「配音」节点一致：中文音色由后端映射 MiniMax voice_id）
    [v236c] 恢复本地常量：系统音色库已改为「名字 + 参考音频」，服务的是「角色声音」那条链，
    不再持有 TTS voice_id，因此**不能**再拿它当配音音色下拉的数据源。
@@ -164,6 +167,10 @@ export const RenderStudioPage: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
   const [assembling, setAssembling] = useState(false);
   const pollRef = useRef<number | null>(null);
+  /* [v284] 合成中轮询的自适应档位（见下方 useEffect 注释） */
+  const pollStepRef = useRef(0);
+  const pollPeriodRef = useRef(0);
+  const pollSigRef = useRef('');
 
   const shotById = useCallback((sid?: string | null) => shots.find((s) => s.id === sid) ?? null, [shots]);
 
@@ -277,16 +284,55 @@ export const RenderStudioPage: React.FC = () => {
     return () => { cancelled = true; };
   }, [id, episodeNo]);
 
-  /* 合成中轮询成片记录 */
+  /* 合成中轮询成片记录
+   * [v284] 由「固定 1500ms 硬轮询」改为自适应退避：
+   *   ① 原实现一次合成（本地实测 9~15s）就要打 6~10 次 /render-outputs，长片能打上百次，
+   *      而且标签页切到后台仍在打 —— 这部分请求对用户完全不可见，纯浪费；
+   *   ② 但直接改成固定 10s 也不对：一次合成总共才 9~15s，固定 10s 会让进度条 0% 直接跳到 100%，
+   *      用户看到的是「点了没反应 → 突然完成」，反而像坏了。
+   *   所以按「有没有进展」分档：进度在走 → 2s（保住手感）；连续无变化 → 5s → 10s 封顶（省请求）。
+   *   10s 是稳态上限而非固定值；任何一次 progress 变化都会立刻回到 2s。 */
   useEffect(() => {
+    const stopPoll = () => {
+      if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
+    };
     const running = outputs.some((o) => o.status === 'rendering');
     if (!running) {
-      if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
+      stopPoll();
+      pollStepRef.current = 0;
+      pollPeriodRef.current = 0;
+      pollSigRef.current = '';
       return;
     }
-    if (pollRef.current) return;
-    pollRef.current = window.setInterval(() => { void loadOutputs(); }, 1500);
-    return () => { if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; } };
+
+    /* 进度指纹：只要 id/状态/进度任一变化就算「有进展」→ 档位重置回最快 */
+    const sig = outputs.map((o) => `${o.id}:${o.status}:${o.progress ?? -1}`).join('|');
+    if (!pollSigRef.current) pollStepRef.current = 0;                      /* 首次进入，从最快档起 */
+    else if (pollSigRef.current !== sig) pollStepRef.current = 0;          /* 有进展 */
+    else pollStepRef.current = Math.min(pollStepRef.current + 1, POLL_STEPS.length - 1); /* 无进展 → 降档 */
+    pollSigRef.current = sig;
+
+    const period = POLL_STEPS[pollStepRef.current];
+    /* 档位没变就沿用现有定时器：否则每次 outputs 变化都会重建 interval，轮询节奏会被打乱 */
+    if (pollPeriodRef.current === period && pollRef.current) return;
+    stopPoll();
+    pollPeriodRef.current = period;
+    pollRef.current = window.setInterval(() => {
+      /* 页面不可见时定时器照跳但不发请求；visibilitychange 回调里会补一次 */
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadOutputs();
+    }, period);
+    return stopPoll;
+  }, [outputs, loadOutputs]);
+
+  /* [v284] 标签页切回前台且仍有合成中任务时，立即补一次（否则最坏要等 10s 才看到变化） */
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return;
+      if (outputs.some((o) => o.status === 'rendering')) void loadOutputs();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [outputs, loadOutputs]);
 
   /* src 切换完成后执行一次性 seek（+ 可选播放） */
