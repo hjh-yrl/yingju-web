@@ -75,6 +75,8 @@ import type {
   VoicePreset,          // [v236b] 系统音色库
   VoicePresetSaveBody,  // [v236b]
   WorkflowNodeId,
+  PortraitItem,         // [v292] 本地人像库
+  PortraitImportResp,   // [v292]
 } from '@/types';
 /* [v278] 「项目统计变了」信号：步骤条的完成态来自 useApp().projects，而那份列表只在布局挂载时拉一次。
    写接口成功后在这里统一广播一次 → 步骤条自动跟上（导入剧本后「下一步」立刻从剧本确认变成分镜制作）。 */
@@ -1112,6 +1114,21 @@ export const api = {
   /* [v175-需求5] 单资产重推到火山：返回资产基础信息 + 上传排队说明 */
   resyncVolcAsset: (assetId: string) =>
     request<{ assetId: string; name: string; kind: string; prevVolcId: string | null; message: string }>(`admin/volc-asset-config/resync/${encodeURIComponent(assetId)}`, { method: 'POST' }),
+
+  /* [v292] 本地虚拟人像库：把火山「预置人像库」的素材拉下来转存成本地图。
+     ⚠️ 与上面的 adminVolcAssetConfig 方向相反：那个是「把角色资产推去火山」，
+        这个是「把火山的预置人像拉进来」。
+     ⚠️ 预置库无法批量枚举（ListAssets 按账号隔离），只能从方舟体验中心复制 asset ID 粘贴。 */
+  listPortraits: (includeDisabled?: boolean) =>
+    request<{ items: PortraitItem[] }>(`portraits${includeDisabled ? '?include_disabled=true' : ''}`),
+  importPortraits: (body: { assetIds: string; tags?: string }) =>
+    request<PortraitImportResp>('portraits/import', { method: 'POST', body }),
+  updatePortrait: (id: string, body: { name?: string; tags?: string }) =>
+    request<PortraitItem>(`portraits/${encodeURIComponent(id)}`, { method: 'PUT', body }),
+  setPortraitEnabled: (id: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`portraits/${encodeURIComponent(id)}/enabled`, { method: 'PATCH', body: { enabled } }),
+  deletePortrait: (id: string) =>
+    request<{ ok: boolean }>(`portraits/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   adminProviders: () => request<{ providers: ModelProvider[] }>('admin/providers'),
   addProvider: (p: { name: string; type: string; apiUrl: string; models: string[]; status: string; apiKey?: string; authType?: string; protocol?: string; customHeaders?: Record<string, string>; remark?: string }) =>

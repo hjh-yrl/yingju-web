@@ -19,6 +19,7 @@ import {
   Palette,
   FileCode2,
   UserSquare,
+  UserRound,
   Workflow,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -48,6 +49,10 @@ const NAV = [
   { to: '/admin/script-workflow', label: '剧本生成流程', icon: Workflow },
   /* [B6-需求3] 火山虚拟人像库配置 */
   { to: '/admin/volc-asset', label: '火山人像库', icon: UserSquare },
+  /* [v292] 本地人像库：把火山预置人像拉回来转存成本地图。
+     必须紧挨「火山人像库」——两者是同一件事的两端（推上去 / 拉下来），
+     分开摆会让人以为重复而找不到。 */
+  { to: '/admin/portrait-library', label: '本地人像库', icon: UserRound },
   { to: '/admin/stats', label: '数据统计', icon: ChartColumn },
   { to: '/admin/system', label: '系统设置', icon: ShieldCheck },
 ];

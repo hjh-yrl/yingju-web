@@ -1401,3 +1401,45 @@ export interface PayConfigSaveReq {
   creditRate: number;
   minAmount: number;
 }
+
+/* ================= [v292] 本地虚拟人像库 ================= */
+
+/**
+ * 人像库单项。
+ *
+ * ⚠️ `imageUrl` 是**已转存到本地对象存储**的地址，不是火山签名 URL。
+ * 火山 GetAsset 返回的 URL 约 11.5 小时过期，所以后端导入时会立刻下载转存。
+ */
+export interface PortraitItem {
+  id: string;
+  name: string;
+  /** volc_preset=火山预置人像库 / volc_private=自己火山素材组 / upload=本地上传 */
+  source: 'volc_preset' | 'volc_private' | 'upload' | string;
+  volcAssetId: string | null;
+  imageUrl: string;
+  width: number | null;
+  height: number | null;
+  /** JSON 数组字符串，如 '["female","young"]' */
+  tags: string;
+  enabled: boolean;
+  sortNo: number;
+  /** true=平台公共（所有人可见）；false=私有 */
+  isPublic: boolean;
+  createdAt: string;
+}
+
+/** 导入结果逐条报告：一条失败不影响其余，便于用户看清哪几个 ID 失效了 */
+export interface PortraitImportItem {
+  assetId: string;
+  ok: boolean;
+  name: string | null;
+  imageUrl: string | null;
+  error: string | null;
+}
+
+export interface PortraitImportResp {
+  total: number;
+  success: number;
+  failed: number;
+  items: PortraitImportItem[];
+}

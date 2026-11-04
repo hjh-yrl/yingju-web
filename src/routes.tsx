@@ -44,6 +44,8 @@ const VoiceLibraryPage = lazy(() => import('@/pages/admin/VoiceLibraryPage').the
 const ScriptWorkflowPage = lazy(() => import('@/pages/admin/ScriptWorkflowPage').then((m) => ({ default: m.default })));
 /* [B6-需求3] admin 火山虚拟人像库配置 */
 const VolcAssetPage = lazy(() => import('@/pages/admin/VolcAssetPage').then((m) => ({ default: m.VolcAssetPage })));
+/* [v292] 本地人像库：与「火山人像库」方向相反（那个是推上去，这个拉下来） */
+const PortraitLibraryPage = lazy(() => import('@/pages/admin/PortraitLibraryPage').then((m) => ({ default: m.PortraitLibraryPage })));
 const TenantDashboardPage = lazy(() => import('@/pages/tenant/TenantDashboardPage').then((m) => ({ default: m.TenantDashboardPage })));
 const TenantUsersPage = lazy(() => import('@/pages/tenant/TenantUsersPage').then((m) => ({ default: m.TenantUsersPage })));
 const TenantCodesPage = lazy(() => import('@/pages/tenant/TenantCodesPage').then((m) => ({ default: m.TenantCodesPage })));
@@ -147,6 +149,9 @@ export const routes: RouteConfig[] = [
   { name: '剧本生成流程', path: '/admin/script-workflow', element: <RequireAdmin><AdminLayout><ScriptWorkflowPage /></AdminLayout></RequireAdmin> },
   /* [B6-需求3] 火山虚拟人像库配置 */
   { name: '火山人像库', path: '/admin/volc-asset', element: <RequireAdmin><AdminLayout><VolcAssetPage /></AdminLayout></RequireAdmin> },
+  /* [v292] 本地人像库：把火山预置人像拉回来转存，供口播/数字人挑脸。
+     与上一项紧邻——两者是同一件事的两端（推上去 / 拉下来），菜单里分开摆容易找不到。 */
+  { name: '本地人像库', path: '/admin/portrait-library', element: <RequireAdmin><AdminLayout><PortraitLibraryPage /></AdminLayout></RequireAdmin> },
 
   /* 租户子后台 */
   { name: '租户仪表盘', path: '/tenant/dashboard', element: <RequireTenantAdmin><TenantLayout><TenantDashboardPage /></TenantLayout></RequireTenantAdmin> },
