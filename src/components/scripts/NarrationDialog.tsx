@@ -9,7 +9,7 @@
    · 关窗 ≠ 取消：轮询在组件内继续跑，done 时自动把弹窗打开
    · 不新增「深度思考」类开关（用户要求去掉） */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Clapperboard, Clock, Film, ImagePlus, Link2, Loader2, Mic, RotateCcw, Scissors, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, Clapperboard, Clock, Film, ImagePlus, Link2, Loader2, Mic, RotateCcw, Scissors, Sparkles, UserRound, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -20,6 +20,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { VideoTrimWorkbench, type WorkbenchVideo } from '@/components/studio/VideoTrimWorkbench';
+/* [v292] 从本地人像库挑形象（标准人脸特写）当参考图 —— 口播/数字人的形象入口 */
+import { PortraitPickerDialog } from '@/components/assets/PortraitPickerDialog';
 /* [v239] 提交后让右侧任务栏立刻出现任务（乐观插入 + 静默刷新） */
 import { insertOptimisticNarrationTask, refreshTasksNow } from '@/hooks/useTaskCenter';
 /* [v290] 抖音直链取流：必须 no-referrer，否则被防盗链 403（详见该文件注释里的四组实测） */
@@ -87,6 +89,8 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [trimOpen, setTrimOpen] = useState(false);
+  /* [v292] 人像库选择器开关 */
+  const [portraitOpen, setPortraitOpen] = useState(false);
 
   /* ---- [v290] 链接解析：预览与转存解耦 ----
    * 云端主站在北京、MinIO 在杭州，走公网、主站出网只有 ~1Mbps：
@@ -383,6 +387,25 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
     } finally {
       setUploadingImage(false);
     }
+  };
+
+  /**
+   * [v292] 从人像库选好的形象并入参考图。
+   *
+   * <p>人像库的图已经在自有存储里，<b>不需要再走一次上传</b>，直接拼成 RefImage
+   * （thumb 用同一地址：这些图本身只有几百 KB，没必要再生成缩略图）。
+   * 顺序 = 用户在人像库里的勾选顺序，追加在已有参考图之后 —— 口播模板的
+   * 「图片N」按这个下标生成，所以不能打乱已有顺序。
+   */
+  const addPortraits = (urls: string[]) => {
+    setRefImages((prev) => {
+      const have = new Set(prev.map((x) => x.url));
+      const room = MAX_REF - prev.length;
+      const add = urls.filter((u) => !have.has(u)).slice(0, Math.max(0, room));
+      return add.length ? [...prev, ...add.map((u) => ({ url: u, thumb: u }))] : prev;
+    });
+    /* 参考图集合变了 → 上一次的分类结论立刻作废（否则类目会错位到别的图上） */
+    invalidateClassify();
   };
 
   /** [v240] 下一步：把图片交给大模型分类。**不关弹窗**，按钮置灰转圈，结果回来后给用户确认。 */
@@ -742,6 +765,17 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
                   <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <ImagePlus className="h-3.5 w-3.5 text-primary" />
                     参考图片
+                    {/* [v292] 人像库入口放在标题行：口播最常要的就是一张人脸特写，
+                        放在「添加图片」旁边会让用户以为必须先上传本地文件 */}
+                    <button
+                      type="button"
+                      data-testid="narration-pick-portrait"
+                      onClick={() => setPortraitOpen(true)}
+                      className="ml-1 flex items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[11px] font-normal text-primary transition-colors hover:bg-primary/10"
+                    >
+                      <UserRound className="h-3 w-3" />
+                      从人像库选
+                    </button>
                   </span>
                   <span className="rounded-full border border-border/60 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
                     {refImages.length}/{MAX_REF}
@@ -1133,6 +1167,17 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
           )}
         </DialogContent>
       </Dialog>
+
+      {/* [v292] 人像库选择器：选好的图直接并入上方「参考图片」，
+          剩余空位随当前已选数量传入（避免选完超上限才报错） */}
+      <PortraitPickerDialog
+        open={portraitOpen}
+        onOpenChange={setPortraitOpen}
+        max={Math.max(0, MAX_REF - refImages.length)}
+        selectedUrls={refImages.map((x) => x.url)}
+        title="从人像库选择形象"
+        onConfirm={addPortraits}
+      />
 
       {/* 裁剪工作台复用：接口全部换成 /narration/*（没有 projectId），
           选区上限跟随分段档位（15s 档最多 15s，30s 档最多 30s） */}
