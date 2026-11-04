@@ -45,6 +45,9 @@ history/*.json
 .tools/
 e2e-artifacts/
 .tmp-*
+# [v291] 根目录下的临时探针脚本（_probe_*.mjs / _e2e_*.mjs）不入库
+/_probe_*.mjs
+/_e2e_*.mjs
 
 # 本地 ONNX 模型与 ort wasm（69MB 二进制，不入库，按需下载）
 public/models/

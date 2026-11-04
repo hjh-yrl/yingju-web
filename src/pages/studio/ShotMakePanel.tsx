@@ -58,7 +58,7 @@ import { isI2vCode, isR2vCode, isTextOnlyVideoCode, modelSupportsMode, type Vide
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import { ASPECT_CLASS } from '@/services/constants';
-import type { Asset, AssetKind, CatalogModel, Episode, Shot, ShotLens, VideoHistoryItem } from '@/types';
+import type { Asset, AssetKind, CatalogModel, Episode, Shot, ShotGenerationParams, ShotLens, VideoHistoryItem } from '@/types';
 
 /* [v93] 已去掉文生/图生手动切换开关 —— 模态由「所选模型 + 当前参考图」自动决定。
    [v124b] 提交门槛随之改为按模型判断：i2v 需参考图，t2v 等文生模型无需参考图（原「必须有参考图」硬门槛已去掉）。
@@ -196,6 +196,27 @@ const pickFallbackVideoModel = (models: { code: string; name: string; simulated?
 };
 
 const DURATIONS = ['3s', '5s', '8s', '10s'];
+
+/**
+ * [v288] 分镜快照是否声明自己是「视频复刻」。
+ *
+ * <p>要认**两处**，因为后端历史上会把顶层 `mode` 洗掉：
+ * <ul>
+ *   <li>`generationParams.mode` —— 正常写法（commitDance 落库时就写这个）；</li>
+ *   <li>`generationParams.parameters.mode` —— 历史脏数据。后端 `generationParamsJson` 会把
+ *       本次请求的 parameters 原样抄进子对象，而顶层 mode 曾被改写成 `reference2video`；
+ *       只有子对象里那份还留着真身。</li>
+ * </ul>
+ *
+ * <p>只认精确等于 `'video_replica'`，不做前缀/模糊匹配 —— 这个值一旦判错，
+ * 提交上去就是普通参考生视频（下发真人原片被上游合规拒），代价是真金白银。
+ */
+export const shotGpDeclaresReplica = (gp?: ShotGenerationParams): boolean => {
+  if (!gp) return false;
+  if (gp.mode === 'video_replica') return true;
+  const pm = gp.parameters?.['mode'];
+  return typeof pm === 'string' && pm.trim() === 'video_replica';
+};
 
 /* [v152] 分镜上首/尾帧字段的空值归一（后端 NOT NULL 用 '' 表示空；老数据可能是 "null" 串） */
 const nzFrame = (v?: string | null): string => {
@@ -506,18 +527,26 @@ export const ShotMakePanel: React.FC<{
      口径（刻意收窄，保证零回归）：
        · 只在分镜**自己声明 video_replica** 时才顶模式，其它模式一律不碰；
        · 时长取分镜自身的 duration_sec（commitDance 已按参考视频真实时长落库）；
-       · 同一次会话里用户手动改过模式 → 尊重用户，不再顶回。 */
+       · 同一次会话里用户手动改过模式 → 尊重用户，不再顶回。
+     [v288] 🔴 判据要认**两处**：顶层 `generationParams.mode`，以及历史数据里被后端
+     `generationParamsJson` 顺手抄进 `generationParams.parameters.mode` 的那份。
+     之前只认顶层 —— 而顶层恰好会被后端改写（复刻分镜按图判出来是 reference2video），
+     于是「做完了再点一次提交」时面板不再顶到复刻模式，提交上去就是普通参考生：
+     下发的参考视频变成原始真人视频、深度动捕产物被丢在库里没人用（用户报的两个问题同源）。 */
   useEffect(() => {
     const sid = mergedShot?.id;
     if (!sid) return;
-    if (mergedShot?.generationParams?.mode !== 'video_replica') return;
+    if (!shotGpDeclaresReplica(mergedShot?.generationParams)) return;
     if (modeTouchedRef.current.has(sid)) return;
     if (shotModeAppliedRef.current === sid) return;
     shotModeAppliedRef.current = sid;
     setGenMode('video_replica');
     const sec = Number(mergedShot.durationSec) || 0;
     setReplicaDuration(sec > 0 ? String(Math.round(sec * 10) / 10) : '');
-  }, [mergedShot?.id, mergedShot?.generationParams?.mode, mergedShot?.durationSec]);
+    /* deps 必须含 parameters.mode：历史脏数据的真身只在那里，漏了它就会出现
+       「库里明明是复刻、面板不顶到复刻模式」（第一次进页面时 generationParams 还没加载完的场景）。 */
+  }, [mergedShot?.id, mergedShot?.generationParams?.mode,
+      mergedShot?.generationParams?.parameters?.['mode'], mergedShot?.durationSec]);
   const generatingCount = useMemo(() => shots.filter((s) => s.videoStatus === 'generating').length, [shots]);
   const currentModelSimulated = videoModelsRaw.some((m) => m.code === model && m.simulated);
   const selectedShotHistory = useMemo(
@@ -1732,8 +1761,13 @@ export const ShotMakePanel: React.FC<{
       const r = await api.generateShotVideo(shot.id, {
         aspectRatio: aspect, resolution, model,
         prompt: promptText,
-        /* [v225] 视频复刻时在 parameters 里带 mode，后端可据此分流（不影响其它模式） */
-        parameters: { duration: durationSec, ...(genMode === 'video_replica' ? { mode: 'video_replica' } : {}) },
+        /* [v225] 视频复刻时在 parameters 里带 mode，后端可据此分流（不影响其它模式）
+           [v288] 🔴 现在**两种模式都显式带**：
+             后端 `isReplicaMode` 新增了「请求没表态就认分镜自己声明的身份」的兜底
+             （为了修「在别处再提交一次就丢深度图」），如果前端只在复刻时带 mode，
+             那么用户**主动从复刻切到参考生**时请求里就没有 mode → 后端兜底把身份拽回复刻，
+             用户改的模式被无视。显式表态才能让「用户的选择」优先于「分镜的历史身份」。 */
+        parameters: { duration: durationSec, mode: genMode === 'video_replica' ? 'video_replica' : genMode },
         /* [v133] 文生：不传图；图生：传首帧/尾帧图（独立 state）；参考生：传参考图 */
         /* [v151] 首尾帧：显式传 imageSubMode='firstlast'（后端据此走 Ark first_frame/last_frame 分流），
            图为 [首帧, 尾帧] **恰好 2 张**；首帧模式只传首帧 1 张 */

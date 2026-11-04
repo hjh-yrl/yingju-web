@@ -4,7 +4,7 @@
    [v162e-4] 新增「并发配置」卡片：生图每轮并行张数 / 上游密钥并发数 / 最小请求间隔，
    保存即热生效（后端 SysConfigService 写库后立即 reload 推送 KeyGate + 线程池），无需重启。
    交互遵循项目约定：不弹 toast，用「当前生效值」与按钮文案变化表达反馈。 */
-import { Box, Database, Globe, HardDrive, Image as ImageIcon, KeyRound, Loader2, Save, Server, ShieldCheck, Upload, UploadCloud, Zap } from 'lucide-react';
+import { Box, CreditCard, Database, Globe, HardDrive, Image as ImageIcon, KeyRound, Loader2, Mail, Save, Server, ShieldCheck, Upload, UploadCloud, Zap } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/services/api';
 
 export const SystemPage: React.FC = () => {
@@ -155,6 +156,219 @@ export const SystemPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : '保存存储配置失败');
     } finally {
       setStorageSaving(false);
+    }
+  };
+
+  /* ---------- [v292] 邮件服务配置 ----------
+     注册验证码改为走邮箱，邮局参数（SMTP 账号/授权码）存 sys_mail_config，后台改完即时生效。
+     三条约定与对象存储一致：授权码回显 ******、留空保存=不修改、保存后立即生效。 */
+  type MailCfg = {
+    provider: 'log' | 'smtp';
+    host: string;
+    port: number;
+    username: string;
+    password: string;
+    fromName: string;
+    sslEnabled: boolean;
+    enabled: boolean;
+    realChannel: boolean;
+    updatedAt: string;
+  };
+  const [mail, setMail] = useState<MailCfg>({
+    provider: 'log', host: '', port: 465, username: '', password: '',
+    fromName: '映剧AI', sslEnabled: true, enabled: true, realChannel: false, updatedAt: '',
+  });
+  const [mailLoading, setMailLoading] = useState(false);
+  const [mailSaving, setMailSaving] = useState(false);
+  const [mailTesting, setMailTesting] = useState(false);
+  const [mailMsg, setMailMsg] = useState('');
+  const [mailErr, setMailErr] = useState('');
+
+  const loadMailConfig = useCallback(async () => {
+    setMailLoading(true);
+    try {
+      const { config } = await api.adminMailConfig();
+      setMail({
+        provider: config.provider === 'smtp' ? 'smtp' : 'log',
+        host: config.host ?? '',
+        port: config.port ?? 465,
+        username: config.username ?? '',
+        password: '', /* 脱敏值不回填输入框 */
+        fromName: config.fromName || '映剧AI',
+        sslEnabled: config.sslEnabled !== false,
+        enabled: config.enabled !== false,
+        realChannel: !!config.realChannel,
+        updatedAt: config.updatedAt ?? '',
+      });
+    } catch (e) {
+      setMailErr(e instanceof Error ? e.message : '读取邮件配置失败');
+    } finally {
+      setMailLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMailConfig();
+  }, [loadMailConfig]);
+
+  const handleSaveMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMailMsg('');
+    setMailErr('');
+    setMailSaving(true);
+    try {
+      const res = await api.saveAdminMailConfig({
+        provider: mail.provider,
+        host: mail.host.trim() || undefined,
+        port: mail.port || undefined,
+        username: mail.username.trim() || undefined,
+        /* 留空 = 不修改已存的授权码 */
+        password: mail.password.trim() || undefined,
+        fromName: mail.fromName.trim() || undefined,
+        sslEnabled: mail.sslEnabled,
+        enabled: mail.enabled,
+      });
+      await loadMailConfig();
+      setMailMsg(res.message || '已保存');
+    } catch (err) {
+      setMailErr(err instanceof Error ? err.message : '保存邮件配置失败');
+    } finally {
+      setMailSaving(false);
+    }
+  };
+
+  /* 发一封自检邮件：服务器/端口/加密方式/授权码四项有一个错，这里立刻会报出来 */
+  const handleTestMail = async () => {
+    setMailMsg('');
+    setMailErr('');
+    setMailTesting(true);
+    try {
+      await api.testAdminMailConfig(mail.username.trim() || undefined);
+      setMailMsg(`测试邮件已发往 ${mail.username.trim() || '发件邮箱'}，请去收件箱（含垃圾箱）确认`);
+    } catch (err) {
+      setMailErr(err instanceof Error ? err.message : '测试邮件发送失败');
+    } finally {
+      setMailTesting(false);
+    }
+  };
+
+  /* ---------- [v293] 支付服务配置 ----------
+     [v296] 两条通道并存：
+       epay    = 易支付 V2，SHA256withRSA，商户私钥签名、平台公钥验签
+       epay_v1 = 易支付 V1，MD5(排序串+商户密钥)，只要 pid + 商户密钥，不涉及公私钥
+     三条约定与邮件/存储一致：密钥回显 ******、留空保存=不修改、保存后立即生效。
+     ⚠️ 密钥只在这里填，不要贴到聊天/工单/截图里 —— 泄露等于别人能伪造回调。 */
+  type PayProvider = 'off' | 'epay' | 'epay_v1';
+  type PayCfg = {
+    provider: PayProvider;
+    enabled: boolean;
+    gateway: string;
+    pid: string;
+    merchantKey: string;
+    privateKey: string;
+    platformPublicKey: string;
+    notifyBase: string;
+    frontBase: string;
+    creditRate: number;
+    minAmount: number;
+    ready: boolean;
+    notifyUrl: string;
+    returnUrl: string;
+    updatedAt: string;
+  };
+  const [pay, setPay] = useState<PayCfg>({
+    provider: 'off', enabled: false, gateway: 'https://pay.powcloud.cn', pid: '',
+    merchantKey: '', privateKey: '', platformPublicKey: '', notifyBase: '', frontBase: '',
+    creditRate: 50, minAmount: 1, ready: false, notifyUrl: '', returnUrl: '', updatedAt: '',
+  });
+  const [payLoading, setPayLoading] = useState(false);
+  const [paySaving, setPaySaving] = useState(false);
+  const [payTesting, setPayTesting] = useState(false);
+  const [payMsg, setPayMsg] = useState('');
+  const [payErr, setPayErr] = useState('');
+  const [payRaw, setPayRaw] = useState('');
+
+  const loadPayConfig = useCallback(async () => {
+    setPayLoading(true);
+    try {
+      const { config } = await api.payConfig();
+      setPay({
+        provider: config.provider === 'epay' ? 'epay'
+          : config.provider === 'epay_v1' ? 'epay_v1' : 'off',
+        enabled: !!config.enabled,
+        gateway: config.gateway ?? '',
+        pid: config.pid ?? '',
+        merchantKey: '',           /* [v296] 脱敏值不回填 */
+        privateKey: '',            /* 脱敏值不回填输入框 */
+        platformPublicKey: '',     /* 同上；要换就在框里填新的 */
+        notifyBase: config.notifyBase ?? '',
+        frontBase: config.frontBase ?? '',
+        creditRate: Number(config.creditRate ?? 50),
+        minAmount: Number(config.minAmount ?? 1),
+        ready: !!config.ready,
+        notifyUrl: config.notifyUrl ?? '',
+        returnUrl: config.returnUrl ?? '',
+        updatedAt: config.updatedAt ?? '',
+      });
+    } catch (e) {
+      setPayErr(e instanceof Error ? e.message : '读取支付配置失败');
+    } finally {
+      setPayLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPayConfig();
+  }, [loadPayConfig]);
+
+  const handleSavePay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPayMsg('');
+    setPayErr('');
+    setPaySaving(true);
+    try {
+      const res = await api.savePayConfig({
+        provider: pay.provider,
+        enabled: pay.enabled,
+        gateway: pay.gateway.trim(),
+        pid: pay.pid.trim(),
+        /* 留空 = 不修改已存的密钥 */
+        merchantKey: pay.merchantKey.trim() || undefined,
+        privateKey: pay.privateKey.trim() || undefined,
+        platformPublicKey: pay.platformPublicKey.trim() || undefined,
+        notifyBase: pay.notifyBase.trim(),
+        frontBase: pay.frontBase.trim(),
+        creditRate: pay.creditRate,
+        minAmount: pay.minAmount,
+      });
+      await loadPayConfig();
+      setPayMsg(res.msg || '已保存');
+    } catch (err) {
+      setPayErr(err instanceof Error ? err.message : '保存支付配置失败');
+    } finally {
+      setPaySaving(false);
+    }
+  };
+
+  /* 测试连接：调平台 /api/merchant/info，零成本验证 pid+私钥是否配对 */
+  const handleTestPay = async () => {
+    setPayMsg('');
+    setPayErr('');
+    setPayRaw('');
+    setPayTesting(true);
+    try {
+      const res = await api.testPayConfig();
+      if (res.ok) {
+        setPayMsg(res.msg);
+        setPayRaw(res.raw);
+      } else {
+        setPayErr(res.msg);
+        setPayRaw(res.raw || '');
+      }
+    } catch (err) {
+      setPayErr(err instanceof Error ? err.message : '测试连接失败');
+    } finally {
+      setPayTesting(false);
     }
   };
 
@@ -509,6 +723,287 @@ export const SystemPage: React.FC = () => {
                   {storageSaving ? '保存中…' : '保存并切换'}
                 </Button>
               </div>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      {/* [v292] 邮件服务：注册验证码走邮箱，参数后台可改、保存即热生效 */}
+      <Card className="shadow-card">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Mail className="h-4 w-4 text-primary" /> 邮件服务
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSaveMail} className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-muted-foreground">当前状态</span>
+              {mail.realChannel ? (
+                <Badge variant="outline" className="border-success/60 text-success">真实发信</Badge>
+              ) : (
+                <Badge variant="outline">只写日志 · 验证码不会真的发出</Badge>
+              )}
+              {mail.updatedAt && <span className="ml-auto text-muted-foreground">上次更新 {mail.updatedAt}</span>}
+            </div>
+
+            <div className="space-y-2 max-w-xs">
+              <Label htmlFor="mail-provider">发送方式</Label>
+              <Select
+                value={mail.provider}
+                onValueChange={(v) => { setMail((m) => ({ ...m, provider: v as 'log' | 'smtp' })); setMailMsg(''); setMailErr(''); }}
+              >
+                <SelectTrigger id="mail-provider"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="smtp">SMTP 真实发信</SelectItem>
+                  <SelectItem value="log">只写日志（本地自测）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {mail.provider === 'smtp' && (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2 md:col-span-2">
+                    <Label htmlFor="mail-host">SMTP 服务器</Label>
+                    <Input id="mail-host" value={mail.host} placeholder="smtp.qq.com"
+                           onChange={(e) => setMail((m) => ({ ...m, host: e.target.value }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="mail-port">端口</Label>
+                    <Input id="mail-port" inputMode="numeric" value={mail.port}
+                           onChange={(e) => setMail((m) => ({ ...m, port: Number(e.target.value.replace(/\D/g, '')) || 0 }))} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="mail-username">SMTP 账号（发件邮箱）</Label>
+                    <Input id="mail-username" value={mail.username} placeholder="your@qq.com"
+                           onChange={(e) => setMail((m) => ({ ...m, username: e.target.value }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="mail-password">授权码</Label>
+                    <Input id="mail-password" type="password" value={mail.password}
+                           placeholder={mail.realChannel ? '已配置（留空不修改）' : 'QQ/163 是 16 位授权码，不是登录密码'}
+                           autoComplete="new-password"
+                           onChange={(e) => setMail((m) => ({ ...m, password: e.target.value }))} />
+                  </div>
+                </div>
+                <div className="space-y-2 max-w-xs">
+                  <Label htmlFor="mail-from-name">发件人名称</Label>
+                  <Input id="mail-from-name" value={mail.fromName}
+                         onChange={(e) => setMail((m) => ({ ...m, fromName: e.target.value }))} />
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  QQ / 163 邮箱：先在网页版「设置 → 账户」开启 POP3/SMTP 服务，会得到一串 16 位授权码，填到上面这一栏。
+                  授权码只显示一次，且不是登录密码。
+                </p>
+              </>
+            )}
+
+            <div className="flex flex-wrap items-center gap-6">
+              <div className="flex items-center gap-2 text-sm">
+                <Switch checked={mail.sslEnabled} id="mail-ssl"
+                        onCheckedChange={(v) => setMail((m) => ({ ...m, sslEnabled: v }))} />
+                <Label htmlFor="mail-ssl" className="cursor-pointer">SSL 加密（465 端口开，587 端口关）</Label>
+              </div>
+              <div className="flex items-center gap-2 text-sm">
+                <Switch checked={mail.enabled} id="mail-enabled"
+                        onCheckedChange={(v) => setMail((m) => ({ ...m, enabled: v }))} />
+                <Label htmlFor="mail-enabled" className="cursor-pointer">启用邮件服务</Label>
+              </div>
+            </div>
+
+            {/* 内联反馈，不弹 toast */}
+            {mailErr && <p data-testid="mail-error" className="text-xs text-destructive leading-relaxed">{mailErr}</p>}
+            {!mailErr && mailMsg && <p data-testid="mail-msg" className="text-xs text-muted-foreground leading-relaxed">{mailMsg}</p>}
+
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={() => void handleTestMail()}
+                      disabled={mailTesting || mailSaving || mail.provider !== 'smtp' || !mail.realChannel}>
+                {mailTesting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Mail className="h-4 w-4 mr-2" />}
+                {mailTesting ? '发送中…' : '发送测试邮件'}
+              </Button>
+              <Button type="submit" disabled={mailSaving || mailLoading}>
+                {mailSaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                {mailSaving ? '保存中…' : '保存邮件配置'}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      {/* [v293] 支付服务：易支付 V2（SHA256withRSA），密钥后台可改、保存即热生效 */}
+      <Card className="shadow-card">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <CreditCard className="h-4 w-4 text-primary" /> 支付服务
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSavePay} className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-muted-foreground">当前状态</span>
+              {pay.ready ? (
+                <Badge variant="outline" className="border-success/60 text-success">可收款</Badge>
+              ) : (
+                <Badge variant="outline">未开通 · 充值页会提示「暂未开通」</Badge>
+              )}
+              {pay.updatedAt && <span className="ml-auto text-muted-foreground">上次更新 {pay.updatedAt}</span>}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="pay-provider">支付通道</Label>
+                <Select
+                  value={pay.provider}
+                  onValueChange={(v) => { setPay((p) => ({ ...p, provider: v as PayProvider })); setPayMsg(''); setPayErr(''); }}
+                >
+                  <SelectTrigger id="pay-provider"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="epay">易支付 V2（RSA 私钥）</SelectItem>
+                    <SelectItem value="epay_v1">易支付 V1（MD5 商户密钥）</SelectItem>
+                    <SelectItem value="off">关闭支付</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="pay-gateway">网关地址</Label>
+                <Input id="pay-gateway" placeholder="https://pay.powcloud.cn"
+                       value={pay.gateway}
+                       onChange={(e) => setPay((p) => ({ ...p, gateway: e.target.value }))} />
+              </div>
+            </div>
+
+            {/* [v296] V1/V2 都需要 pid、汇率、回调地址，只有密钥类字段不同 */}
+            {pay.provider !== 'off' && (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-pid">商户 ID（pid）</Label>
+                    {/* [v295] 原来 placeholder 写死 1000（文档示例值），会诱导用户照抄 → 平台按该商户
+                        的公钥验签必然失败，报「商户公钥错误」。改为引导填自己后台的商户号。 */}
+                    <Input id="pay-pid" placeholder="商户后台 → 个人资料 → API 信息 里的商户 ID（不是文档示例的 1000）"
+                           value={pay.pid}
+                           onChange={(e) => setPay((p) => ({ ...p, pid: e.target.value }))} />
+                    <p className="text-[11px] text-muted-foreground">1000 是官方文档里的示例商户号，填它会一直报「签名校验失败」。</p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-rate">兑换汇率（1 元 = 多少积分）</Label>
+                    <Input id="pay-rate" type="number" min={1}
+                           value={pay.creditRate}
+                           onChange={(e) => setPay((p) => ({ ...p, creditRate: Number(e.target.value) || 0 }))} />
+                  </div>
+                  {/* [v299] 以前 min_amount 只能改库，管理员没法调 → 想用 0.1 元试真实支付做不到 */}
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-min-amount">最低支付金额（元）</Label>
+                    <Input id="pay-min-amount" type="number" min={0.01} step="0.01"
+                           value={pay.minAmount}
+                           onChange={(e) => setPay((p) => ({ ...p, minAmount: Number(e.target.value) || 0 }))} />
+                    <p className="text-[11px] text-muted-foreground">充值页下限跟这里走；试真实支付可设 0.01。</p>
+                  </div>
+                </div>
+
+                {/* [v296] V1 只要一串商户密钥（MD5 加盐），不涉及公私钥 */}
+                {pay.provider === 'epay_v1' && (
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-merchant-key">商户密钥</Label>
+                    <Input id="pay-merchant-key"
+                           placeholder="商户后台 → 个人资料 → API 信息 里的「商户密钥」，一串字符；留空 = 不修改"
+                           value={pay.merchantKey}
+                           onChange={(e) => setPay((p) => ({ ...p, merchantKey: e.target.value }))}
+                           className="font-mono text-xs" />
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      V1 用 MD5(参数串 + 商户密钥) 签名，不需要 RSA 私钥；区分大小写，别带空格和换行。
+                    </p>
+                  </div>
+                )}
+
+                {/* V2 才要 RSA 私钥 + 平台公钥 */}
+                {pay.provider === 'epay' && (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="pay-private-key">商户私钥</Label>
+                      <Textarea id="pay-private-key" rows={4}
+                                placeholder="商户后台 → 个人资料 → API 信息 → 生成商户 RSA 密钥对，复制这里；留空 = 不修改"
+                                value={pay.privateKey}
+                                onChange={(e) => setPay((p) => ({ ...p, privateKey: e.target.value }))}
+                                className="font-mono text-xs" />
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        用于给请求签名。PKCS#8（BEGIN PRIVATE KEY）与 PKCS#1（BEGIN RSA PRIVATE KEY）都支持，后端自动识别；也可以只贴 Base64 正文。
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="pay-public-key">平台公钥（可选）</Label>
+                      <Textarea id="pay-public-key" rows={3}
+                                placeholder="填了就会对平台返回/回调验签；留空则回调只当通知、以主动查单结果为准"
+                                value={pay.platformPublicKey}
+                                onChange={(e) => setPay((p) => ({ ...p, platformPublicKey: e.target.value }))}
+                                className="font-mono text-xs" />
+                    </div>
+                  </>
+                )}
+
+                <Separator />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-notify-base">后端公网地址（拼回调）</Label>
+                    <Input id="pay-notify-base" placeholder="https://api.example.com 或 http://8.134.196.145:8080"
+                           value={pay.notifyBase}
+                           onChange={(e) => setPay((p) => ({ ...p, notifyBase: e.target.value }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="pay-front-base">前端地址（支付完跳回）</Label>
+                    <Input id="pay-front-base" placeholder="https://app.example.com"
+                           value={pay.frontBase}
+                           onChange={(e) => setPay((p) => ({ ...p, frontBase: e.target.value }))} />
+                  </div>
+                </div>
+
+                {/* 这两个地址要原样填到支付平台后台，所以直接展示、方便复制 */}
+                {pay.notifyUrl && (
+                  <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1 text-xs">
+                    <div className="text-muted-foreground">回调地址（填到支付平台后台）</div>
+                    <div className="font-mono break-all">{pay.notifyUrl}</div>
+                    {pay.returnUrl && (
+                      <>
+                        <div className="text-muted-foreground pt-1">支付完成跳回</div>
+                        <div className="font-mono break-all">{pay.returnUrl}</div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Switch id="pay-enabled" checked={pay.enabled}
+                          onCheckedChange={(v) => setPay((p) => ({ ...p, enabled: v }))} />
+                  <Label htmlFor="pay-enabled" className="cursor-pointer">启用支付</Label>
+                </div>
+              </>
+            )}
+
+            {/* 内联反馈，不弹 toast */}
+            {payErr && <p className="text-xs text-destructive leading-relaxed break-words">{payErr}</p>}
+            {!payErr && payMsg && <p className="text-xs text-muted-foreground leading-relaxed break-words">{payMsg}</p>}
+            {payRaw && (
+              <details className="text-xs">
+                <summary className="cursor-pointer text-muted-foreground">平台原始返回</summary>
+                <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">{payRaw}</pre>
+              </details>
+            )}
+
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={() => void handleTestPay()}
+                      disabled={payTesting || paySaving || !pay.ready}>
+                {payTesting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <ShieldCheck className="h-4 w-4 mr-2" />}
+                {payTesting ? '测试中…' : '测试连接'}
+              </Button>
+              <Button type="submit" disabled={paySaving || payLoading}>
+                {paySaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                {paySaving ? '保存中…' : '保存支付配置'}
+              </Button>
             </div>
           </form>
         </CardContent>

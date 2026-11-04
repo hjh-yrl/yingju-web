@@ -1,5 +1,5 @@
 /* 积分管理页: 余额 / 充值 / 消耗明细 / 账单报表 */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Coins, CreditCard, Minus, Plus, Receipt, RotateCcw, TrendingDown, TrendingUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -12,20 +12,48 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useApp } from '@/contexts/AppContext';
+import { PayDialog } from '@/components/pay/PayDialog';
+import { api } from '@/services/api';
+import type { PayPublicConfig } from '@/types';
 import { cn } from '@/lib/utils';
 
-/* 自定义充值档位（后端积分充值接口） */
-const CUSTOM_PACKAGES = [
-  { credits: 1000, price: 19, tag: '' },
-  { credits: 5000, price: 89, tag: '热销' },
-  { credits: 20000, price: 329, tag: '超值' },
-  { credits: 100000, price: 1499, tag: '工作室' },
+/* [v293] 充值改为真实支付。
+   原来这里是「积分档位 → 直接调 POST /points/recharge」——不付钱就到账，属于白送。
+   现在只提供金额档位（元），积分由后端按后台配置的汇率折算，付完才到账。
+   不再硬编码「多少积分 / 多少钱」：那套数字与数据库里的套餐差 4~5 倍，写死只会自相矛盾。 */
+const MONEY_PRESETS = [
+  { price: 19, tag: '' },
+  { price: 89, tag: '热销' },
+  { price: 329, tag: '超值' },
+  { price: 1499, tag: '工作室' },
 ];
 
 export const CreditsPage: React.FC = () => {
-  const { currentUser, transactions, pointsTotals, recharge, rechargeByPackage, packages, myTenant } = useApp();
+  const { currentUser, transactions, pointsTotals, packages, myTenant } = useApp();
   const [customAmount, setCustomAmount] = useState('');
-  const [buying, setBuying] = useState<string | null>(null);
+  /* 套餐/金额选择弹窗 */
+  const [amountOpen, setAmountOpen] = useState(false);
+  /* 支付弹窗：payload 为 null 时不打开；选套餐传 packageId，自定义传 money */
+  const [payPayload, setPayPayload] = useState<{ packageId?: string; money?: number } | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
+
+  /* [v299] 最低支付金额/汇率由后端下发。
+     原来这里写死 min={1} + if (n >= 1)：后台把 min_amount 改成 0.1 也没用，
+     用户输 0.1 点「去支付」条件不成立，静默什么都不发生（看起来像按钮坏了）。 */
+  const [payCfg, setPayCfg] = useState<PayPublicConfig | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.payConfigPublic()
+      .then((c) => { if (alive) setPayCfg(c); })
+      .catch(() => { /* 拉不到就退回保守默认值 1 元，不阻塞页面 */ });
+    return () => { alive = false; };
+  }, []);
+  const minAmount = payCfg?.minAmount ?? 1;
+
+  const openPay = (p: { packageId?: string; money?: number }) => {
+    setPayPayload(p);
+    setPayOpen(true);
+  };
 
   const tenant = myTenant;
 
@@ -105,7 +133,7 @@ export const CreditsPage: React.FC = () => {
               {currentUser ? currentUser.credits.toLocaleString() : '--'}
             </div>
             <div className="mt-4">
-              <Dialog>
+              <Dialog open={amountOpen} onOpenChange={setAmountOpen}>
                 <DialogTrigger asChild>
                   <Button className="w-full"><Plus className="h-4 w-4 mr-2" />积分充值</Button>
                 </DialogTrigger>
@@ -114,6 +142,17 @@ export const CreditsPage: React.FC = () => {
                     <DialogTitle>积分充值</DialogTitle>
                     <DialogDescription>选择充值套餐，充值后即时到账</DialogDescription>
                   </DialogHeader>
+                  {/* [v299] 汇率/最低金额显示在弹窗顶部：原来只在后台能看到，
+                      用户点「充值 ¥1499」时完全不知道会到账多少积分。数据来自 /pay/config。 */}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+                    <span className="text-muted-foreground">
+                      当前汇率 <span className="font-semibold text-foreground">1 元 = {payCfg?.creditRate ?? '--'} 积分</span>
+                    </span>
+                    <span className="text-muted-foreground">最低支付 <span className="font-semibold text-foreground">{minAmount} 元</span></span>
+                    {payCfg && !payCfg.enabled && (
+                      <span className="text-destructive">支付通道未开通，暂时无法付款</span>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {/* 后端配置的官方套餐 */}
                     {packages.filter((p) => p.status === 'enabled').map((p) => (
@@ -131,43 +170,61 @@ export const CreditsPage: React.FC = () => {
                           <span className="text-sm font-bold font-mono">¥{(p.price * p.discount).toFixed(2)}</span>
                           <Button
                             size="sm"
-                            disabled={buying === p.id}
-                            onClick={async () => { setBuying(p.id); await rechargeByPackage(p.id); setBuying(null); }}
+                            onClick={() => { setAmountOpen(false); openPay({ packageId: p.id }); }}
                           >
-                            {buying === p.id ? '支付中…' : '购买'}
+                            购买
                           </Button>
                         </div>
                       </div>
                     ))}
-                    {/* 自定义充值 */}
-                    {CUSTOM_PACKAGES.map((p) => (
-                      <div key={p.credits} className="flex items-center justify-between rounded-md border border-border p-3">
+                    {/* 金额档位：只标价格，积分由后端按汇率折算（避免前端编造兑换比） */}
+                    {MONEY_PRESETS.map((p) => (
+                      <div key={p.price} className="flex items-center justify-between rounded-md border border-border p-3">
                         <div>
-                          <div className="text-sm font-semibold font-mono">{p.credits.toLocaleString()} 积分</div>
-                          <div className="text-xs text-muted-foreground">约可生成 {Math.floor(p.credits / 400)} 个视频镜头</div>
+                          <div className="text-sm font-semibold font-mono">¥{p.price}</div>
+                          <div className="text-xs text-muted-foreground">付款后按当前汇率到账积分</div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           {p.tag && <Badge variant="outline" className="border-accent/60 text-accent">{p.tag}</Badge>}
-                          <Button size="sm" onClick={() => recharge(p.credits)}>¥{p.price}</Button>
+                          <Button size="sm" onClick={() => { setAmountOpen(false); openPay({ money: p.price }); }}>
+                            充值
+                          </Button>
                         </div>
                       </div>
                     ))}
                     <div className="flex gap-2 pt-2">
-                      <Input type="number" placeholder="自定义积分数" value={customAmount} onChange={(e) => setCustomAmount(e.target.value)} />
+                      <Input
+                        type="number"
+                        /* [v299] 下限跟后端配置走，支持 0.1 元这类小额测试单 */
+                        min={minAmount}
+                        step="0.01"
+                        placeholder={`最低 ${minAmount} 元`}
+                        value={customAmount}
+                        onChange={(e) => setCustomAmount(e.target.value)}
+                      />
                       <Button
                         variant="outline"
-                        disabled={!customAmount}
-                        onClick={async () => {
+                        /* 金额不达标时按钮直接置灰，而不是点了没反应 */
+                        disabled={!customAmount || Number(customAmount) < minAmount}
+                        onClick={() => {
                           const n = Number(customAmount);
-                          if (n > 0) { await recharge(n); setCustomAmount(''); }
+                          if (n >= minAmount) {
+                            setAmountOpen(false);
+                            openPay({ money: n });
+                            setCustomAmount('');
+                          }
                         }}
                       >
-                        充值
+                        去支付
                       </Button>
                     </div>
+                    {customAmount && Number(customAmount) < minAmount && (
+                      <p className="text-[11px] text-destructive">最低支付 {minAmount} 元</p>
+                    )}
                   </div>
                 </DialogContent>
               </Dialog>
+              <PayDialog open={payOpen} onOpenChange={setPayOpen} payload={payPayload} />
             </div>
           </CardContent>
         </Card>

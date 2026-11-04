@@ -14,6 +14,10 @@ export interface User {
   nickname?: string;
   memberLevel?: string;
   status?: string;
+  /* [v292] 个人信息页展示/编辑用；历史账号可能都没有 */
+  phone?: string;
+  email?: string;
+  emailVerified?: boolean;
 }
 
 export type TenantStatus = 'enabled' | 'disabled';
@@ -1326,4 +1330,74 @@ export interface ScriptCommitReq {
   body: ScriptBodyDto;
   /** 不传 = 后端默认 true（与剧本页历史行为一致） */
   autoAssets?: boolean;
+}
+
+/* ================= [v293] 真实支付（易支付 epay V2） ================= */
+
+/** POST /pay/create 的返回：payType 决定前端怎么展示 */
+export interface PayCreateResult {
+  outTradeNo: string;
+  /** qrcode=渲染二维码 / jump=直接跳转 / html=不推荐 */
+  payType: 'qrcode' | 'jump' | 'html' | string;
+  /** 二维码内容或跳转地址，含义由 payType 决定 */
+  payInfo: string;
+  amount: number;
+  /** 到账积分（含赠送） */
+  credits: number;
+  expireAt: string;
+}
+
+/** GET /pay/status：pending / paid / closed / refunded */
+export interface PayStatusResult {
+  status: 'pending' | 'paid' | 'closed' | 'refunded' | string;
+  credits: number;
+  balance: number;
+}
+
+/** 后台支付服务配置（privateKey / platformPublicKey 回传均为掩码 ******） */
+export interface PayConfigDto {
+  /** [v296] off / epay（V2 RSA）/ epay_v1（V1 MD5） */
+  provider: string;
+  enabled: boolean;
+  gateway: string;
+  pid: string;
+  /** [v296] V1 用的商户密钥（MD5 加盐），脱敏回显 */
+  merchantKey: string;
+  privateKey: string;
+  platformPublicKey: string;
+  notifyBase: string;
+  frontBase: string;
+  creditRate: number;
+  minAmount: number;
+  /** 按通道判定：V2 要 pid+私钥，V1 要 pid+商户密钥，另加总开关 */
+  ready: boolean;
+  /** 后端算好的回调地址，供管理员复制到平台后台核对 */
+  notifyUrl: string;
+  returnUrl: string;
+  updatedAt: string;
+}
+
+/** [v299] 充值页公开配置：最低金额/汇率由后端下发，前端不写死 */
+export interface PayPublicConfig {
+  /** 配置齐备且总开关打开才为 true */
+  enabled: boolean;
+  minAmount: number;
+  creditRate: number;
+  maxAmount: number;
+}
+
+export interface PayConfigSaveReq {
+  provider: string;
+  enabled: boolean;
+  gateway: string;
+  pid: string;
+  /** [v296] 留空或传 ****** = 不修改 */
+  merchantKey?: string;
+  /** 留空或传 ****** = 不修改 */
+  privateKey?: string;
+  platformPublicKey?: string;
+  notifyBase: string;
+  frontBase: string;
+  creditRate: number;
+  minAmount: number;
 }

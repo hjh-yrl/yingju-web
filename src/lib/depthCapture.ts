@@ -25,21 +25,104 @@
    WebGPU 的 .wasm 是 jsep 版（22MB），已放 public/ort/。 */
 import * as ort from 'onnxruntime-web';
 import { ArrayBufferTarget, Muxer } from 'webm-muxer';
+import { runtimeConfig } from './runtimeConfig';
 
-/* ------------------------------------------------------------------ 模型 */
+/* ------------------------------------------------ 模型与运行时资产（v291） */
 
-/** 本站自托管的模型（不是从 HF 拉）—— 换模型只改这里。
+/** 模型文件路径（本站 public/ 与 MinIO 桶内**同路径同名**，换模型只改这里）。
     🔴 必须是 **fp16** 版：同机实测每帧耗时 int8(27MB)=2349ms、q4f16(19MB)=456ms、
     fp16(49MB)=296ms。int8 在 GPU 上要插反量化节点、慢 8 倍；体积最小的 q4f16 也反而更慢。
     体积大 30MB 换来 8 倍速度，值得。 */
-const MODEL_URL = '/models/depth-anything-v2-small/model_fp16.onnx';
-/** onnxruntime 的 wasm 产物，已随仓库放在 public/ort/ */
-/* 🔴 只覆盖 **.wasm** 一个文件，不要写字符串前缀 `/ort/`。
-   写前缀时 ort 会把 `.mjs` 也按 `/ort/ort-wasm-simd-threaded.mjs` 去 `import()`，
-   而 vite 拒绝 import /public 下的文件（500："This file is in /public and will be
-   copied as-is during build"）。只给 wasm 路径，.mjs 走 ort 自己的默认解析（glue 已内联）。
-   这里必须指 jsep 版 —— 它是 WebGPU 后端对应的 wasm。 */
-ort.env.wasm.wasmPaths = { wasm: '/ort/ort-wasm-simd-threaded.jsep.wasm' };
+const MODEL_PATH = '/models/depth-anything-v2-small/model_fp16.onnx';
+
+/** onnxruntime 的 wasm 产物（jsep 版 = WebGPU 后端对应的那一份）。
+    🔴 只覆盖 **.wasm** 一个文件，不要写字符串前缀 `/ort/`。
+    写前缀时 ort 会把 `.mjs` 也按 `/ort/ort-wasm-simd-threaded.mjs` 去 `import()`，
+    而 vite 拒绝 import /public 下的文件（500："This file is in /public and will be
+    copied as-is during build"）。只给 wasm 路径，.mjs 走 ort 自己的默认解析（glue 已内联）。 */
+const WASM_PATH = '/ort/ort-wasm-simd-threaded.jsep.wasm';
+
+/**
+ * [v291] 深度动捕资产（模型 49MB + wasm 21MB = 70MB）的**加速源根地址**。
+ *
+ * <p><b>为什么要把这 70MB 搬到广州</b>：北京主站 ECS 出网只有 ~1Mbps
+ * （阿里云只限出方向，入方向不受限），实测 428KB/s —— 模型要 **113 秒**、
+ * wasm 要 **50 秒**，合计 163 秒，用户在「加载深度模型」那一步就是干等两分半。
+ * 广州那台实测 45~50MB/s：模型 1.098 秒、wasm 0.435 秒 —— **快 100 倍以上**。
+ *
+ * <p>为什么能这么干：那台机器本来就在跑 MinIO（只监听本地），nginx 加一条
+ * `location ^~ /dl/` 直出即可，不动任何现有站点配置，也不占用北京那根窄管子。
+ * 桶内路径结构与本站 `public/` **完全一致**，所以代码里只是给相对路径换了个前缀。
+ *
+ * <p>本地开发该变量为空 → 只剩本站一条，行为与 v290 完全一致。
+ */
+const CDN_BASE = runtimeConfig('VITE_DEPTH_CDN_BASE', '').replace(/\/+$/, '');
+
+/** 一条资产通路：模型与 wasm 必须来自**同一源**，一次探测才能同时兜住两者 */
+type DepthAssets = { modelUrl: string; wasmUrl: string };
+
+/** 候选通路（按优先级）。本地开发 CDN_BASE 为空 → 只有本站一条。 */
+const ASSET_CANDIDATES: DepthAssets[] = [
+  ...(CDN_BASE ? [{ modelUrl: CDN_BASE + MODEL_PATH, wasmUrl: CDN_BASE + WASM_PATH }] : []),
+  { modelUrl: MODEL_PATH, wasmUrl: WASM_PATH },
+];
+
+/** 已选定通路的探测结果（同一页面会话只探测一次） */
+let assetsPromise: Promise<DepthAssets> | null = null;
+
+/**
+ * [v291] 选定资产通路：探测首条候选是否可达，不通则整条回退到本站。
+ *
+ * <p>🔴 <b>为什么必须先探测，不能直接把广州地址写死</b>：广州那台用的是
+ * <b>Let's Encrypt 7 天期 IP 证书</b>（certbot 自动续）。一旦续期失败
+ * （certbot 挂了 / 80 端口被拦 / 磁盘满），浏览器会直接拒绝加载该源；
+ * 而这个错误发生在 {@code InferenceSession.create} 内部，与「这台机器没有 WebGPU」
+ * 的失败混在一起被 catch 掉，表面症状就是「跳舞复刻整条链路不能用」。
+ * 探测成本只有一次 HEAD（几十毫秒），换来的是「最坏情况退化成 163 秒慢下载，
+ * 而不是功能瘫掉」。
+ *
+ * <p>只探模型、不探 wasm：两者在同一台 nginx 的同一个 location 下，
+ * 「一个可达另一个不可达」只可能是文件被删，那属于发布事故、探测也救不了。
+ *
+ * <p>用 HEAD 而不是带 {@code Range} 的 GET：HEAD 是 CORS 的「简单请求」，
+ * 不触发 OPTIONS 预检，跨域只需响应带 ACAO（MinIO 已按 Origin 回显 + Vary: Origin）。
+ */
+function pickAssets(): Promise<DepthAssets> {
+  if (!assetsPromise) {
+    assetsPromise = (async () => {
+      const primary = ASSET_CANDIDATES[0];
+      /* 只有一条候选（本地开发）→ 没什么可选的，直接返回，不打多余请求 */
+      if (ASSET_CANDIDATES.length === 1) return primary;
+
+      try {
+        const res = await fetch(primary.modelUrl, {
+          method: 'HEAD',
+          /* 🔴 6 秒上限：整台机器宕掉（SYN 无响应）时 TCP 会一直挂到操作系统超时，
+             实测 10.7 秒，这段时间用户是在干等、进度条一动不动。
+             而最常见的故障「证书过期」是 TLS 握手阶段失败，毫秒级返回，不受此限。
+             上限不能太短：手机弱网下 HEAD 本身可能就要 1~2 秒，
+             误判回退的代价是 163 秒慢下载，比多等几秒糟得多。 */
+          signal:
+            typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(6000)
+              : undefined,
+        });
+        if (res.ok) return primary;
+        console.warn(`[depthCapture] 加速源返回 ${res.status}，资产回退到本站`);
+      } catch {
+        /* 证书失效 / DNS / 断网 → 回退 */
+        console.warn('[depthCapture] 加速源不可达，资产回退到本站');
+      }
+
+      /* 回退也不在这里抛：让 create 去报真实错误，信息更准确。
+         清掉缓存，下次调用（用户重试）会重新探测。 */
+      assetsPromise = null;
+      return ASSET_CANDIDATES[ASSET_CANDIDATES.length - 1];
+    })();
+  }
+  return assetsPromise;
+}
+
 /* WebGPU 优先，拿不到自动回落 WASM（老浏览器/无独显机器）。
    ⚠️ `ort.env.webgpu` 本身是只读属性，只能改它下面的字段，不能整体赋值。 */
 ort.env.webgpu.powerPreference = 'high-performance';
@@ -108,15 +191,20 @@ let sessionPromise: Promise<{ session: ort.InferenceSession; backend: DepthBacke
 function loadSession(): Promise<{ session: ort.InferenceSession; backend: DepthBackend }> {
   if (!sessionPromise) {
     sessionPromise = (async () => {
+      /* [v291] 先定通路（带探测回退），模型和 wasm 都按选中的那条源取。
+         wasmPaths 必须在这里设、不能放模块顶层：顶层拿不到探测结果。 */
+      const { modelUrl, wasmUrl } = await pickAssets();
+      ort.env.wasm.wasmPaths = { wasm: wasmUrl };
+
       try {
-        const session = await ort.InferenceSession.create(MODEL_URL, {
+        const session = await ort.InferenceSession.create(modelUrl, {
           executionProviders: ['webgpu'],
           graphOptimizationLevel: 'all',
         });
         return { session, backend: 'webgpu' as const };
       } catch {
         /* 无 WebGPU（老显卡 / 关了硬件加速 / 非 Chrome 内核）→ 回落 CPU */
-        const session = await ort.InferenceSession.create(MODEL_URL, {
+        const session = await ort.InferenceSession.create(modelUrl, {
           executionProviders: ['wasm'],
           graphOptimizationLevel: 'all',
         });
@@ -133,6 +221,56 @@ function loadSession(): Promise<{ session: ort.InferenceSession; backend: DepthB
 /** 供界面预先「热」一下模型（比如打开弹窗时就开始下，用户选片的时间正好覆盖下载） */
 export function warmupDepthModel(): Promise<DepthBackend> {
   return loadSession().then((r) => r.backend);
+}
+
+/** 预取是否已发起（同一个页面生命周期只做一次） */
+let prefetched = false;
+
+/**
+ * [v283] 把深度模型预取到 HTTP 磁盘缓存 —— **只下载，不建 session、不占内存**。
+ *
+ * <p><b>解决什么</b>：模型 fp16 有 47MB（加 wasm 5MB 共 52MB）。原来只有
+ * 「用户选完视频」（{@code pickVideo}）或「链接解析成功」才触发下载，
+ * 用户在弹窗里挑素材、填参数那几十秒完全没利用上，等到点「开始」才干等。
+ * <b>[v285] 只在跳舞复刻弹窗打开时调用</b>（v284 曾改成「进入系统就下」，云端实测
+ * 把服务器出网带宽占满 → 任务列表一直转、点项目没反应，已撤回）。
+ *
+ * <p><b>为什么是预取而不是直接建 session</b>：{@link warmupDepthModel} 建完 session
+ * 模型会常驻内存（约 100~200MB）。用户可能只是点开看看就关，为这个付内存不划算。
+ * 预取只落到磁盘缓存，后面建 session 时直接命中，几乎瞬间完成。
+ *
+ * <p><b>为什么 priority: 'low'</b>：下载这 52MB 的几十秒里，页面还有 5 个轮询接口
+ * 在跑（generation-tasks / video-tasks / script-tasks / tasks / pipelines，
+ * 约 83KB/轮、6~7 秒一轮）。低优先级让模型下载给它们让路，不至于把接口拖到超时。
+ * 浏览器不支持该提示时会直接忽略，不影响功能。
+ *
+ * <p>🔴 <b>为什么自己 fetch 而不用 {@code <link rel="prefetch">}</b>：
+ * link prefetch 落进的缓存分区不保证被后续 ORT 自己的 fetch 命中（两套优先级/分区），
+ * 实测同一 URL 也不一定复用。自己 fetch 并把 body 读掉，才会真正写进 HTTP 缓存。
+ *
+ * <p>🔴 <b>必须在生产环境才有效果</b>：靠的是 v282 给 `/models/` `/ort/` 加的
+ * {@code Cache-Control: max-age=2592000}。vite dev 不发缓存头，本地重复预取等于重复下载。
+ */
+export function prefetchDepthModel(): void {
+  if (prefetched) return;
+  prefetched = true;
+  /* 顺序下载（不是并行）：先 5MB 的 wasm 再 47MB 的模型，
+     避免两个大请求同时抢带宽把页面接口挤掉。失败一律吞掉 —— 预取只是优化，不能影响主流程。 */
+  void (async () => {
+    /* [v291] 与 loadSession 用同一条已探测的通路，避免预取走 A、建 session 走 B 导致缓存不命中 */
+    const { modelUrl, wasmUrl } = await pickAssets();
+    for (const url of [wasmUrl, modelUrl]) {
+      try {
+        const res = await fetch(url, { cache: 'force-cache', priority: 'low' } as RequestInit);
+        if (res.ok) {
+          /* 必须读掉 body，浏览器才会把响应真正写进磁盘缓存；blob 比 arrayBuffer 省内存峰值 */
+          await res.blob();
+        }
+      } catch {
+        /* 预取失败无所谓：用户选视频时 warmupDepthModel 还会照常再下一次 */
+      }
+    }
+  })();
 }
 
 /* ------------------------------------------------------------------ 工具 */

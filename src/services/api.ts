@@ -25,6 +25,11 @@ import type {
   NarrationTaskBriefDto,   // [v239] 右侧任务栏的口播任务列表项
   NarrationClassifyDto,   // [v240] 参考图分类任务（弹窗内轮询）
   NodeModelConfig,
+  PayConfigDto,       // [v293] 后台支付服务配置
+  PayConfigSaveReq,   // [v293]
+  PayPublicConfig,    // [v299] 充值页公开配置（最低金额/汇率）
+  PayCreateResult,    // [v293] 下单返回：payType + payInfo
+  PayStatusResult,    // [v293] 轮询订单状态
   PendingAsset,
   PersonRole,
   Pipeline,
@@ -162,6 +167,9 @@ export const api = {
     request<{ token: string; user: User }>('auth/register-by-phone', { method: 'POST', body: { phone, code, password } }),
   resetPasswordByPhone: (phone: string, code: string, newPassword: string) =>
     request<{ ok: boolean }>('auth/reset-password-by-phone', { method: 'POST', body: { phone, code, newPassword } }),
+  /* [v292] 找回密码改走邮箱（注册已不发短信，短信通道只剩这一个用途） */
+  resetPasswordByEmail: (email: string, code: string, newPassword: string) =>
+    request<{ ok: boolean }>('auth/reset-password-by-email', { method: 'POST', body: { email, code, newPassword } }),
   loginByPhone: (phone: string, password: string) =>
     request<{ token: string; user: User }>('auth/login-by-phone', { method: 'POST', body: { phone, password } }),
   register: (username: string, password: string, nickname?: string) =>
@@ -174,6 +182,20 @@ export const api = {
 
   changePassword: (oldPassword: string, newPassword: string) =>
     request<{ ok: boolean }>('auth/change-password', { method: 'POST', body: { oldPassword, newPassword } }),
+
+  /* [v292] 邮箱验证码 / 邮箱注册 / 统一登录（手机号或邮箱均可）/ 个人中心改绑邮箱 */
+  sendEmailCode: (email: string, scene?: 'register' | 'reset' | 'bind') =>
+    request<{ ok: boolean; target: string; devCode?: string; expiresIn: number }>('auth/send-email-code', {
+      method: 'POST', body: { email, scene },
+    }),
+  registerByEmail: (phone: string, email: string, code: string, password: string) =>
+    request<{ token: string; user: User }>('auth/register-by-email', {
+      method: 'POST', body: { phone, email, code, password },
+    }),
+  loginByAccount: (account: string, password: string) =>
+    request<{ token: string; user: User }>('auth/login-by-account', { method: 'POST', body: { account, password } }),
+  updateEmail: (email: string) =>
+    request<User>('auth/update-email', { method: 'POST', body: { email } }),
 
   me: () => request<User>('me'),
 
@@ -463,11 +485,30 @@ export const api = {
     return request<{ url: string }>('narration/upload-video', { method: 'POST', body: fd, headers: {} });
   },
   /* [v245] 分享链接解析：后端 解析→下载→转存 后返回可播放 URL。
-     耗时不可控（冷启动解析抖音页 ≈40s），调用方必须给「解析中」态并禁止重复提交。 */
-  narrationResolveLink: (url: string) =>
-    request<{ url: string; title: string; author: string; durationMs: number }>('narration/resolve-link', {
+     耗时不可控（冷启动解析抖音页 ≈40s），调用方必须给「解析中」态并禁止重复提交。
+
+     [v290] async=true 时后端只做 resolve+download（约 1 秒）就返回，转存丢到后台：
+       - previewUrls：抖音 CDN 直链，前端用 fetchDouyinPreview 取成 blob 立刻能播
+       - url 为空串，靠 storeTaskId 轮询 narrationResolveStore 换正式地址
+     原因：云端主站出网带宽只有 ~1Mbps（实测 10.79MB 传 MinIO 要 76~92 秒），
+     同步转存等于让用户干等一分半；异步之后用户 1~3 秒就能看到画面。 */
+  narrationResolveLink: (url: string, opts?: { async?: boolean }) =>
+    request<{
+      url: string;
+      title: string;
+      author: string;
+      durationMs: number;
+      previewUrls?: string[];
+      storeTaskId?: string;
+      storeStatus?: 'storing' | 'done' | 'failed';
+    }>(`narration/resolve-link${opts?.async ? '?async=true' : ''}`, {
       method: 'POST', body: { url },
     }),
+  /** [v290] 查后台转存进度；status='unknown' 表示任务已过期或后端重启过 → 调用方应让用户重新解析 */
+  narrationResolveStore: (taskId: string) =>
+    request<{ status: 'storing' | 'done' | 'failed' | 'unknown'; url: string; error: string }>(
+      `narration/resolve-link/store/${taskId}`,
+    ),
   narrationTimeline: (url: string, count = 12) =>
     request<{ duration: number; count: number; spriteUrl: string }>('narration/video-timeline', {
       method: 'POST', body: { url, count },
@@ -948,8 +989,29 @@ export const api = {
       totalRefund?: number;
     }>('points'),
 
-  recharge: (credits: number) =>
-    request<{ balance: number }>('points/recharge', { method: 'POST', body: { credits } }),
+  /* [v293] `recharge(credits)` 已删除 —— 那个接口是「传多少积分就白加多少」，
+     普通用户传 {"credits":999999} 就能免费拿到积分。现在充值统一走 payCreate 真实付款。 */
+
+  /* ========== [v293] 真实支付（易支付 epay V2） ========== */
+  payCreate: (p: { packageId?: string; money?: number; type?: 'alipay' | 'wxpay'; device?: 'pc' | 'mobile' }) =>
+    request<PayCreateResult>('pay/create', { method: 'POST', body: p }),
+
+  payStatus: (outTradeNo: string) =>
+    request<PayStatusResult>(`pay/status?outTradeNo=${encodeURIComponent(outTradeNo)}`),
+
+  /* ========== [v293] 后台：支付服务配置 ========== */
+  payConfig: () => request<{ config: PayConfigDto }>('admin/pay-config'),
+
+  /** [v299] 充值页公开配置（不含密钥）：是否可收款 + 最低/最高金额 + 汇率。
+      前端不再把「最低 1 元」写死，否则后台改了 min_amount 也不生效。 */
+  payConfigPublic: () => request<PayPublicConfig>('pay/config'),
+
+  savePayConfig: (p: PayConfigSaveReq) =>
+    request<{ ok: boolean; msg: string; ready: boolean }>('admin/pay-config', { method: 'PUT', body: p }),
+
+  /** 测试连接：调平台 /api/merchant/info，零成本验证 pid + 私钥是否配对 */
+  testPayConfig: () =>
+    request<{ ok: boolean; msg: string; raw: string }>('admin/pay-config/test', { method: 'POST' }),
 
   redeemCode: (code: string) =>
     request<{ success: boolean; credits: number; balance: number }>('credits/redeem', { method: 'POST', body: { code } }),
@@ -968,8 +1030,8 @@ export const api = {
   /* ========== 套餐 / 会员等级 ========== */
   packages: () => request<{ packages: RechargePackage[] }>('packages'),
 
-  orderPackage: (packageId: string) =>
-    request<{ balance: number; credits: number; actual: number }>('packages/order', { method: 'POST', body: { packageId } }),
+  /* [v293] `orderPackage` 已删除：原 POST /packages/order 直接写 status=paid 并加积分、不收钱。
+     买套餐改走 payCreate({ packageId })。 */
 
   memberLevels: () => request<{ memberLevels: MemberLevel[] }>('member-levels'),
 
@@ -1008,6 +1070,15 @@ export const api = {
   /* [v120c] 一键迁移存量本地对象（本地 MinIO / localhost 文件）到目标公网 MinIO 并替换 DB URL */
   migrateStorage: (body: { endpoint: string; accessKey: string; secretKey: string; bucket?: string; publicBase: string }) =>
     request<{ ok: boolean; scanned: number; migrated: number; failed: number; replacedRows: number; message: string }>('admin/storage-migrate', { method: 'POST', body }),
+
+  /* [v292] 邮件服务配置（注册验证码走邮箱）：password 回传恒为 ******，保存时留空=不修改 */
+  adminMailConfig: () =>
+    request<{ config: { provider: 'log' | 'smtp'; host: string; port: number; username: string; password: string; fromName: string; sslEnabled: boolean; enabled: boolean; realChannel: boolean; updatedAt: string } }>('admin/mail-config'),
+  saveAdminMailConfig: (body: { provider: 'log' | 'smtp'; host?: string; port?: number; username?: string; password?: string; fromName?: string; sslEnabled?: boolean; enabled?: boolean }) =>
+    request<{ ok: boolean; message: string; realChannel: boolean }>('admin/mail-config', { method: 'PUT', body }),
+  /* 发一封自检邮件：唯一能验证服务器/端口/加密方式/授权码四项真对得上的手段 */
+  testAdminMailConfig: (to?: string) =>
+    request<{ ok: boolean }>('admin/mail-config/test', { method: 'POST', body: { to } }),
 
   /* [v162e-4] 系统并发配置（生图每轮并行张数 / 上游密钥并发数），保存后热生效、无需重启
      起因：这些值原本硬编码在 Java 常量里（生图 3 张/轮、同 key 并发 1 = 硬串行），改一次要发版 */

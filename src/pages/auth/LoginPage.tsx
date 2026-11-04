@@ -1,29 +1,40 @@
-/* 前台登录页 — 暗色品牌页：左侧产品介绍 + 右侧登录卡 */
+/* 前台登录页 — 暗色品牌页：左侧产品介绍 + 右侧登录卡
+   [v292] 一个输入框同时吃 手机号 / 邮箱 / 用户名：后端按格式判别（含 @ → 邮箱、11 位 → 手机号、其余 → 用户名）。
+   这样老用户（只有手机号）、新用户（有邮箱）都不必先想「我这号当初用什么注册的」。
+   反馈内联显示，不弹 toast（项目约定）。 */
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { toast } from 'sonner';
-import { BookOpenText, Clapperboard, Film, Sparkles } from 'lucide-react';
+import { BookOpenText, Clapperboard, Film, Loader2, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PasswordInput } from '@/components/common/PasswordInput';
 import { useApp } from '@/contexts/AppContext';
 
+const msgOf = (e: unknown) => (e instanceof Error ? e.message : '登录失败，请稍后重试');
+
 export const LoginPage: React.FC = () => {
-  const [phone, setPhone] = useState('');
+  const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const { loginByPhone } = useApp();
+  const [err, setErr] = useState('');
+  const { loginByAccount } = useApp();
   const navigate = useNavigate();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^1[3-9]\d{9}$/.test(phone)) { toast.error('请输入正确的手机号'); return; }
-    if (password.length < 6) { toast.error('请输入密码（至少 6 位）'); return; }
+    const acc = account.trim();
+    if (!acc) { setErr('请输入手机号或邮箱'); return; }
+    if (password.length < 6) { setErr('请输入密码（至少 6 位）'); return; }
+    setErr('');
     setLoading(true);
-    const ok = await loginByPhone(phone, password);
-    setLoading(false);
-    if (ok) navigate('/');
+    try {
+      await loginByAccount(acc, password);
+      navigate('/');
+    } catch (e2) {
+      setErr(msgOf(e2));
+      setLoading(false);
+    }
   };
 
   const products = [
@@ -96,14 +107,13 @@ export const LoginPage: React.FC = () => {
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="login-phone" className="text-muted-foreground">手机号</Label>
+                <Label htmlFor="login-account" className="text-muted-foreground">手机号 / 邮箱</Label>
                 <Input
-                  id="login-phone"
-                  inputMode="numeric"
-                  maxLength={11}
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
-                  placeholder="请输入手机号"
+                  id="login-account"
+                  value={account}
+                  onChange={(e) => { setAccount(e.target.value); setErr(''); }}
+                  placeholder="手机号或邮箱，都行"
+                  autoComplete="username"
                   required
                 />
               </div>
@@ -112,19 +122,22 @@ export const LoginPage: React.FC = () => {
                 <PasswordInput
                   id="login-password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); setErr(''); }}
                   placeholder="请输入密码"
                   minLength={6}
                   required
                 />
               </div>
+              {err && (
+                <p data-testid="login-error" className="text-xs text-destructive leading-relaxed">{err}</p>
+              )}
               <div className="flex justify-end">
                 <Link to="/forgot-password" className="text-xs text-muted-foreground hover:text-primary">
                   忘记密码？
                 </Link>
               </div>
               <Button type="submit" className="w-full" disabled={loading}>
-                <Sparkles className="h-4 w-4 mr-2" />
+                {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
                 {loading ? '登录中…' : '登录'}
               </Button>
               <p className="text-center text-sm text-muted-foreground">
@@ -139,7 +152,7 @@ export const LoginPage: React.FC = () => {
 
           {/* 次要入口：小字灰色，不引导普通用户 */}
           <p className="mt-6 text-center text-xs text-muted-foreground/60">
-            <Link to="/register" className="hover:text-muted-foreground">手机号注册</Link>
+            <Link to="/register" className="hover:text-muted-foreground">注册账号</Link>
             <span className="mx-2">·</span>
             <Link to="/tenant/login" className="hover:text-muted-foreground">租户入口</Link>
             <span className="mx-2">·</span>

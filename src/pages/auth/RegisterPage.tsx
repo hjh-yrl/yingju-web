@@ -1,8 +1,10 @@
-/* 注册页 — 暗色品牌页：左侧产品介绍 + 右侧注册卡 */
+/* 注册页 — 暗色品牌页：左侧产品介绍 + 右侧注册卡
+   [v292] 验证码从短信改为邮箱：填 手机号 + 邮箱 + 邮箱验证码 + 密码。
+   手机号与邮箱都必填（用户要求「可以用手机号登录，也可以用邮箱登录」，少一个就少一种登录方式）。
+   反馈一律内联，不弹 toast（项目约定）。 */
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { toast } from 'sonner';
-import { Film, Loader2, Sparkles, UserPlus } from 'lucide-react';
+import { Film, Loader2, Mail, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -10,15 +12,24 @@ import { PasswordInput } from '@/components/common/PasswordInput';
 import { useApp } from '@/contexts/AppContext';
 import { api } from '@/services/api';
 
+const PHONE_RE = /^1[3-9]\d{9}$/;
+/** 与后端 VerifyCodeService.EMAIL 保持同一口径（宽松匹配，真正合法性由能否收到信证明） */
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+const msgOf = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请稍后重试');
+
 export const RegisterPage: React.FC = () => {
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
-  const { registerByPhone } = useApp();
+  const [err, setErr] = useState('');
+  const [hint, setHint] = useState('');
+  const { registerByEmail } = useApp();
   const navigate = useNavigate();
 
   React.useEffect(() => {
@@ -28,27 +39,41 @@ export const RegisterPage: React.FC = () => {
   }, [countdown > 0]);
 
   const handleSendCode = async () => {
-    if (!/^1[3-9]\d{9}$/.test(phone)) { toast.error('请输入正确的手机号'); return; }
+    const mail = email.trim();
+    if (!EMAIL_RE.test(mail)) { setErr('请输入正确的邮箱地址'); return; }
     if (countdown > 0 || sending) return;
+    setErr('');
+    setHint('');
     setSending(true);
     try {
-      const r = await api.sendSmsCode(phone, 'register');
-      toast.success(`验证码已发送${r.devCode ? `（开发环境：${r.devCode}）` : ''}`);
+      const r = await api.sendEmailCode(mail, 'register');
       setCountdown(60);
-    } catch (e) { toast.error(e instanceof Error ? e.message : '发送失败'); }
+      /* devCode 只在后端未接真实邮局(provider=log)时回传，本地自测要用 */
+      setHint(r.devCode ? `验证码已生成（开发环境：${r.devCode}）` : `验证码已发送至 ${mail}，请查收`);
+    } catch (e) {
+      setErr(msgOf(e));
+    }
     setSending(false);
   };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^1[3-9]\d{9}$/.test(phone)) { toast.error('请输入正确的手机号'); return; }
-    if (!/^\d{6}$/.test(code)) { toast.error('请输入 6 位短信验证码'); return; }
-    if (password.length < 6) { toast.error('密码至少 6 位'); return; }
-    if (password !== confirm) { toast.error('两次输入的密码不一致'); return; }
+    const mail = email.trim();
+    if (!PHONE_RE.test(phone)) { setErr('请输入正确的手机号'); return; }
+    if (!EMAIL_RE.test(mail)) { setErr('请输入正确的邮箱地址'); return; }
+    if (!/^\d{6}$/.test(code)) { setErr('请输入 6 位邮箱验证码'); return; }
+    if (password.length < 6) { setErr('密码至少 6 位'); return; }
+    if (password !== confirm) { setErr('两次输入的密码不一致'); return; }
+    setErr('');
+    setHint('');
     setLoading(true);
-    const ok = await registerByPhone(phone, code, password);
-    setLoading(false);
-    if (ok) navigate('/');
+    try {
+      await registerByEmail(phone, mail, code, password);
+      navigate('/');
+    } catch (e2) {
+      setErr(msgOf(e2));
+      setLoading(false);
+    }
   };
 
   return (
@@ -106,26 +131,40 @@ export const RegisterPage: React.FC = () => {
                   inputMode="numeric"
                   maxLength={11}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => { setPhone(e.target.value.replace(/\D/g, '')); setErr(''); }}
                   placeholder="请输入手机号"
                   required
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="reg-code" className="text-muted-foreground">短信验证码</Label>
+                <Label htmlFor="reg-email" className="flex items-center gap-1.5 text-muted-foreground">
+                  <Mail className="h-3.5 w-3.5" />邮箱
+                </Label>
+                <Input
+                  id="reg-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => { setEmail(e.target.value); setErr(''); }}
+                  placeholder="用于接收验证码与登录"
+                  autoComplete="email"
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="reg-code" className="text-muted-foreground">邮箱验证码</Label>
                 <div className="flex gap-2">
                   <Input
                     id="reg-code"
                     inputMode="numeric"
                     maxLength={6}
                     value={code}
-                    onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                    onChange={(e) => { setCode(e.target.value.replace(/\D/g, '')); setErr(''); }}
                     placeholder="6 位验证码"
                     className="flex-1"
                     required
                   />
                   <Button type="button" variant="outline" className="shrink-0" onClick={handleSendCode}
-                    disabled={countdown > 0 || sending || phone.length !== 11}>
+                    disabled={countdown > 0 || sending || !EMAIL_RE.test(email.trim())}>
                     {countdown > 0 ? `${countdown}s` : sending ? '发送中' : '获取验证码'}
                   </Button>
                 </div>
@@ -135,7 +174,7 @@ export const RegisterPage: React.FC = () => {
                 <PasswordInput
                   id="reg-password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); setErr(''); }}
                   placeholder="设置密码（至少 6 位）"
                   minLength={6}
                   required
@@ -146,14 +185,23 @@ export const RegisterPage: React.FC = () => {
                 <PasswordInput
                   id="reg-confirm"
                   value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
+                  onChange={(e) => { setConfirm(e.target.value); setErr(''); }}
                   placeholder="再次输入密码"
                   minLength={6}
                   required
                 />
               </div>
+
+              {/* 内联反馈：错误红字、发送提示灰字，位置固定在提交按钮上方，不跳动布局 */}
+              {err && (
+                <p data-testid="reg-error" className="text-xs text-destructive leading-relaxed">{err}</p>
+              )}
+              {!err && hint && (
+                <p data-testid="reg-hint" className="text-xs text-muted-foreground leading-relaxed">{hint}</p>
+              )}
+
               <Button type="submit" className="w-full" disabled={loading}>
-                <UserPlus className="h-4 w-4 mr-2" />
+                {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <UserPlus className="h-4 w-4 mr-2" />}
                 {loading ? '注册中…' : '注册并赠送 1000 积分'}
               </Button>
               <p className="text-center text-sm text-muted-foreground">

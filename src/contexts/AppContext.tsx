@@ -11,6 +11,8 @@ import type {
   MemberLevel,
   ModelProvider,
   NodeModelConfig,
+  PayCreateResult,
+  PayStatusResult,
   PointsTotals,
   Project,
   RechargePackage,
@@ -65,6 +67,12 @@ interface AppState {
   register: (username: string, password: string) => Promise<boolean>;
   registerByPhone: (phone: string, code: string, password: string) => Promise<boolean>;
   loginByPhone: (phone: string, password: string) => Promise<boolean>;
+  /* [v292] 邮箱注册 / 统一登录 / 改绑邮箱。
+     与上面几个老方法不同：这三个**失败直接抛错**（不吞掉、不弹 toast），
+     由页面把错误内联显示在表单里 —— 项目约定不用弹窗式反馈。 */
+  registerByEmail: (phone: string, email: string, code: string, password: string) => Promise<void>;
+  loginByAccount: (account: string, password: string) => Promise<void>;
+  updateEmail: (email: string) => Promise<void>;
   logout: () => void;
   changePassword: (oldPwd: string, newPwd: string) => Promise<boolean>;
   /* 项目 */
@@ -81,8 +89,13 @@ interface AppState {
   saveBillingRules: () => Promise<void>;
   testProviderConnection: (id: string) => Promise<void>;
   /* 积分 */
-  recharge: (credits: number) => Promise<void>;
-  rechargeByPackage: (packageId: string) => Promise<void>;
+  /* [v293] 充值改为真实支付。
+     createPay 建单拿到二维码/跳转链接，payStatus 轮询到账；
+     两者都**失败直接抛错**，由页面内联显示（项目约定：不用弹窗式反馈）。 */
+  createPay: (req: { packageId?: string; money?: number; type?: 'alipay' | 'wxpay' }) => Promise<PayCreateResult>;
+  payStatus: (outTradeNo: string) => Promise<PayStatusResult>;
+  /** 支付成功后刷新余额 + 流水 + 租户配额（三处都要跟，少一处页面数字就对不上） */
+  refreshAfterPay: () => Promise<void>;
   callModel: (nodeId: WorkflowNodeId, opts?: { projectId?: string; simulateFail?: boolean }) => Promise<CallResult>;
   /* 管理后台 */
   addTenant: (t: { name: string; status: string; quota: number; permissions: string[]; tenantAdminPhone?: string; tenantAdminName?: string }) => Promise<void>;
@@ -276,8 +289,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (e) { errToast(e); return false; }
   }, [loadUserData]);
 
-  const register = useCallback(async (username: string, password: string) => {
-    try {
+  /* [v292] 邮箱注册：失败**抛错**而不是吞掉，页面拿去做内联提示 */
+  const registerByEmail = useCallback(async (phone: string, email: string, code: string, password: string) => {
+    const { token, user } = await api.registerByEmail(phone.trim(), email.trim(), code.trim(), password);
+    tokenStore.set(token);
+    await loadUserData(user);
+  }, [loadUserData]);
+
+  /* [v292] 统一登录：一个输入框吃 手机号 / 邮箱 / 用户名，后端按格式判别 */
+  const loginByAccount = useCallback(async (account: string, password: string) => {
+    const { token, user } = await api.loginByAccount(account.trim(), password);
+    tokenStore.set(token);
+    await loadUserData(user);
+  }, [loadUserData]);
+
+  /* [v292] 改绑邮箱：成功后就地刷新 currentUser，页面不必再拉一次 /me */
+  const updateEmail = useCallback(async (email: string) => {
+    const user = await api.updateEmail(email.trim());
+    setCurrentUser(user);
+  }, []);
+
+  const register = useCallback(async (username: string, password: string) => {    try {
       const { token, user } = await api.register(username.trim(), password);
       tokenStore.set(token);
       await loadUserData(user);
@@ -422,26 +454,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch { /* 静默 */ }
   }, [applyBalance]);
 
-  const recharge = useCallback(async (credits: number) => {
+  /* [v293] 建单：device 按 UA 自动判断 —— PC 端让平台返回二维码，移动端返回跳转链。
+     注意不要在这里 catch：调用方（支付弹窗）要把后端的真实错误（如「支付通道尚未开通」）
+     原样显示在弹窗里。 */
+  const createPay = useCallback(async (req: { packageId?: string; money?: number; type?: 'alipay' | 'wxpay' }) => {
+    const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    return api.payCreate({ ...req, type: req.type ?? 'alipay', device: isMobile ? 'mobile' : 'pc' });
+  }, []);
+
+  const payStatus = useCallback(async (outTradeNo: string) => api.payStatus(outTradeNo), []);
+
+  const refreshAfterPay = useCallback(async () => {
+    await reloadTransactions();
     try {
-      const { balance } = await api.recharge(credits);
-      applyBalance(balance);
-      await reloadTransactions();
-      toast.success(`充值成功：+${credits} 积分`);
       const t = await api.myTenant();
       setMyTenant(t.tenant);
-    } catch (e) { errToast(e); }
-  }, [applyBalance, reloadTransactions]);
-
-  const rechargeByPackage = useCallback(async (packageId: string) => {
-    try {
-      const { balance, credits, actual } = await api.orderPackage(packageId);
-      applyBalance(balance);
-      await reloadTransactions();
-      setPackages((prev) => prev.map((p) => (p.id === packageId ? { ...p, salesCount: p.salesCount + 1 } : p)));
-      toast.success(`支付成功 ¥${actual}，到账 ${credits} 积分`);
-    } catch (e) { errToast(e); }
-  }, [applyBalance, reloadTransactions]);
+    } catch { /* 租户信息拿不到不影响余额显示 */ }
+  }, [reloadTransactions]);
 
   /* 模型调用：后端扣费 + 日志 + 异常监控 */
   const callModel = useCallback(async (
@@ -593,9 +623,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       loading, currentUser, tenants, projects, providers, nodeConfigs, billingRules,
       transactions, pointsTotals, callLogs, anomalies, packages, memberLevels, myTenant,
       login, register, registerByPhone, loginByPhone, logout, changePassword,
+      registerByEmail, loginByAccount, updateEmail,
       createProject, deleteProject, updateProject, refreshProjects,
       updateNodeConfig, updateBillingRule, saveNodeConfig, saveBillingRules, testProviderConnection,
-      recharge, rechargeByPackage, callModel, applyBalance, reloadTransactions,
+      createPay, payStatus, refreshAfterPay, callModel, applyBalance, reloadTransactions,
       addTenant, updateTenant, deleteTenant,
       addProvider, updateProvider, deleteProvider, testProvider, reloadProviders, resolveAnomaly,
       addPackage, updatePackage, deletePackage, updateMemberLevel, refreshStats,
@@ -604,9 +635,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       loading, currentUser, tenants, projects, providers, nodeConfigs, billingRules,
       transactions, pointsTotals, callLogs, anomalies, packages, memberLevels, myTenant,
       login, register, registerByPhone, loginByPhone, logout, changePassword,
+      registerByEmail, loginByAccount, updateEmail,
       createProject, deleteProject, updateProject, refreshProjects,
       updateNodeConfig, updateBillingRule, saveNodeConfig, saveBillingRules, testProviderConnection,
-      recharge, rechargeByPackage, callModel,
+      createPay, payStatus, refreshAfterPay, callModel,
       addTenant, updateTenant, deleteTenant,
       addProvider, updateProvider, deleteProvider, testProvider, reloadProviders, resolveAnomaly,
       addPackage, updatePackage, deletePackage, updateMemberLevel, refreshStats, applyBalance,

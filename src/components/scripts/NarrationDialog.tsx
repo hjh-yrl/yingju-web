@@ -22,6 +22,8 @@ import { Label } from '@/components/ui/label';
 import { VideoTrimWorkbench, type WorkbenchVideo } from '@/components/studio/VideoTrimWorkbench';
 /* [v239] 提交后让右侧任务栏立刻出现任务（乐观插入 + 静默刷新） */
 import { insertOptimisticNarrationTask, refreshTasksNow } from '@/hooks/useTaskCenter';
+/* [v290] 抖音直链取流：必须 no-referrer，否则被防盗链 403（详见该文件注释里的四组实测） */
+import { fetchDouyinPreview } from '@/lib/douyinPreview';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import type { NarrationClassifyItem, NarrationTaskDto, VisualStyle } from '@/types';
@@ -85,6 +87,21 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [trimOpen, setTrimOpen] = useState(false);
+
+  /* ---- [v290] 链接解析：预览与转存解耦 ----
+   * 云端主站在北京、MinIO 在杭州，走公网、主站出网只有 ~1Mbps：
+   * 一条 10.79MB 的视频「下载」0.5 秒、「转存」76~92 秒（本地同代码只要 1.5 秒，证明是管道不是代码）。
+   * 所以后端改成 async：1 秒内把抖音直链还回来，前端立刻取流放出来给用户看，
+   * 转存在后台慢慢跑，跑完再用正式 URL 替换 —— 用户不必为「文件进桶」干等一分半。 */
+  /** 预览用的 blob objectURL（来自抖音直链）。转存未完成时靠它出画面 */
+  const [previewUrl, setPreviewUrl] = useState('');
+  /** 预览下载进度 0~100；-1 表示当前没在下载 */
+  const [previewPct, setPreviewPct] = useState(-1);
+  /** 后台转存状态；上传本地视频不涉及转存，保持 idle */
+  const [storeState, setStoreState] = useState<'idle' | 'storing' | 'done' | 'failed'>('idle');
+  /** objectURL 必须显式 revoke，否则连续解析几个大视频会把内存吃光 */
+  const previewUrlRef = useRef('');
+  const storePollRef = useRef<number | null>(null);
 
   /* ---- ①' 分类阶段（v240：下一步 → 分类 → 用户确认 → 才生成提示词） ---- */
   const [classifyId, setClassifyId] = useState('');
@@ -163,6 +180,18 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
     setSourceKind('upload');
     setLinkInput('');
     setResolving(false);
+    /* [v290] 预览 blob / 转存轮询一并清掉：否则关窗再开还留着上一条视频的画面 */
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = '';
+    }
+    setPreviewUrl('');
+    setPreviewPct(-1);
+    setStoreState('idle');
+    if (storePollRef.current !== null) {
+      window.clearInterval(storePollRef.current);
+      storePollRef.current = null;
+    }
     setRefImages([]);
     setSegment(15);
     setTask(null);
@@ -191,6 +220,12 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
     if (!file) return;
     setErr('');
     setUploadingVideo(true);
+    /* [v290] 换成上传的本地视频：链接解析留下的预览 blob 和后台转存都不再需要，
+       不清的话预览框还会显示上一条抖音视频，用户会以为上传没生效 */
+    stopStorePoll();
+    setPreview('');
+    setPreviewPct(-1);
+    setStoreState('idle');
     try {
       const r = await api.narrationUploadVideo(file);
       setSourceUrl(r.url);
@@ -203,12 +238,74 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
     }
   };
 
+  /** [v290] 设置预览 objectURL：先 revoke 上一个，否则连续解析几个大视频会把内存吃满 */
+  const setPreview = useCallback((next: string) => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = next;
+    setPreviewUrl(next);
+  }, []);
+
+  /** [v290] 停转存轮询。换链接时必须调：旧任务的回调晚到会把新视频的状态覆盖掉 */
+  const stopStorePoll = useCallback(() => {
+    if (storePollRef.current !== null) {
+      window.clearInterval(storePollRef.current);
+      storePollRef.current = null;
+    }
+  }, []);
+
+  /**
+   * [v290] 轮询后台转存。
+   *
+   * <p>拿到 done 才填 {@code sourceUrl} —— 裁剪和提交只认自己桶里的正式地址，blob 交给后端是没用的。
+   * failed/unknown 说明这次转存废了，只能请用户重解析；但预览 blob 还在，用户至少能继续看。
+   */
+  const startStorePoll = useCallback((taskId: string) => {
+    stopStorePoll();
+    const tick = async () => {
+      try {
+        const s = await api.narrationResolveStore(taskId);
+        if (s.status === 'done' && s.url) {
+          setSourceUrl(s.url);
+          setStoreState('done');
+          stopStorePoll();
+        } else if (s.status === 'failed' || s.status === 'unknown') {
+          setStoreState('failed');
+          setErr(s.status === 'unknown'
+            ? '后台转存已过期，请重新解析链接'
+            : `视频转存失败：${s.error || '未知原因'}`);
+          stopStorePoll();
+        }
+      } catch {
+        /* 单次网络抖动不打断轮询，下一轮再试 */
+      }
+    };
+    void tick();
+    storePollRef.current = window.setInterval(tick, POLL_MS);
+  }, [stopStorePoll]);
+
+  /* [v290] 卸载时释放最后的 objectURL 并停轮询（弹窗关掉不重开也不该留下垃圾） */
+  useEffect(() => () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    if (storePollRef.current !== null) {
+      window.clearInterval(storePollRef.current);
+    }
+  }, []);
+
   /**
    * [v245] 「解析视频」：分享链接 → 后端 解析/下载/转存 → 左侧预览框直接出画面。
    *
-   * <p>耗时不固定（冷启动解析抖音页 ≈40s），所以按钮期间锁死、文案改成「解析中」，
+   * <p>[v281] 耗时不固定（详情接口正常 1s 内；接口不可用降级 chrome 时冷启动 ≈40s），
+   * 所以按钮期间锁死、文案改成「解析中」，
    * 不弹任何 toast —— 解析结果本身就是反馈（左侧出画面 / 下方出红字）。
    * 解析成功即等同于换了一个源视频，因此顺带把旧的分类结论作废没有意义（参考图没变，不动作废）。
+   *
+   * <p><b>[v290] 改成 async 两段式</b>：同步拿到的只有抖音直链（{@code previewUrls}），
+   * 用 {@link fetchDouyinPreview} 取成 blob 立刻出画面；转存跑在后台，
+   * 轮询到 done 才把 {@code sourceUrl} 填上（裁剪/提交只认正式地址）。
    */
   const doResolveLink = async () => {
     const link = linkInput.trim();
@@ -218,12 +315,45 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
     }
     setErr('');
     setResolving(true);
+    /* 换新链接：上一次的预览 blob 和轮询都得清掉，否则内存泄漏 + 状态串台 */
+    stopStorePoll();
+    setPreview('');
+    setSourceUrl('');
+    setStoreState('idle');
     try {
-      const r = await api.narrationResolveLink(link);
-      setSourceUrl(r.url);
+      const r = await api.narrationResolveLink(link, { async: true });
       setSourceName(r.title?.trim() || '链接视频');
       setSourceKind('link');
       setLinkInput('');
+
+      /* ---- ① 先出画面：直链必须 no-referrer，带 Referer 会被防盗链 403 ---- */
+      const urls = r.previewUrls?.length ? r.previewUrls : (r.url ? [r.url] : []);
+      if (urls.length) {
+        setPreviewPct(0);
+        try {
+          const blob = await fetchDouyinPreview(urls, (loaded, total) => {
+            setPreviewPct(total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : -1);
+          });
+          setPreview(URL.createObjectURL(blob));
+        } catch {
+          /* 直链全挂也不致命：后台转存完成后还有正式地址兜底 */
+          setErr('视频预览加载失败，正在等后台转存完成…');
+        } finally {
+          setPreviewPct(-1);
+        }
+      }
+
+      /* ---- ② 转存状态：done 直接可用；storing 就轮询；failed/unknown 让用户重解析 ---- */
+      if (r.url) {
+        setSourceUrl(r.url);
+        setStoreState('done');
+      } else if (r.storeTaskId) {
+        setStoreState('storing');
+        startStorePoll(r.storeTaskId);
+      } else {
+        setStoreState('failed');
+        setErr('后端未返回视频地址，请重试');
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : '解析失败，请检查链接');
     } finally {
@@ -316,6 +446,12 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
   };
 
   const submitPrompt = async () => {
+    /* [v290] 已能预览、但文件还在后台往存储里传：后端此时拿不到可用地址，
+       直接说清楚在等什么，别让用户点了没反应还以为卡死 */
+    if (!sourceUrl && storeState === 'storing') {
+      setErr('视频还在后台转存，稍等几秒再生成');
+      return;
+    }
     if (!sourceUrl && refImages.length === 0) {
       setErr('请先上传源视频或参考图片');
       return;
@@ -469,6 +605,15 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
                       <Check className="h-3 w-3" />
                       已就绪
                     </span>
+                  ) : previewUrl ? (
+                    /* [v290] 已经能看，但文件还在往存储里传 —— 用状态本身表达，不弹任何提示 */
+                    <span
+                      data-testid="narration-store-pending"
+                      className="flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
+                    >
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      可预览 · 后台转存中
+                    </span>
                   ) : (
                     <span className="text-[11px] text-muted-foreground">上传本地视频或粘贴链接</span>
                   )}
@@ -478,12 +623,15 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
                   {/* 左：预览 + 操作 */}
                   <div className="space-y-2">
                     <div className="overflow-hidden rounded-lg border border-border bg-black shadow-sm">
-                      {sourceUrl ? (
+                      {previewUrl || sourceUrl ? (
                         <video
                           data-testid="narration-source-video"
-                          src={sourceUrl}
+                          /* [v290] 转存没完成时先用 blob 预览地址，完成后自动切到正式 URL */
+                          src={previewUrl || sourceUrl}
                           className="aspect-video w-full object-contain"
-                          preload="metadata"
+                          /* [v290] preview=auto 而不是 metadata：blob 在本地，让它直接解出首帧，
+                             否则用户看到的是黑框，得手动点播放才算「看到视频」 */
+                          preload="auto"
                           muted
                           controls
                         />
@@ -492,7 +640,11 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
                           {resolving
                             ? <Loader2 className="h-5 w-5 animate-spin text-primary" />
                             : <Film className="h-5 w-5 opacity-40" />}
-                          <span className="text-[11px]">{resolving ? '正在解析链接…' : '暂无源视频'}</span>
+                          <span className="text-[11px]">
+                            {resolving
+                              ? (previewPct >= 0 ? `正在下载视频 ${previewPct}%` : '正在解析链接…')
+                              : '暂无源视频'}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -785,11 +937,15 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
                     <Button
                       type="button"
                       data-testid="narration-generate"
-                      disabled={submitting || uploadingVideo || uploadingImage}
+                      /* [v290] 转存没完成时后端拿不到可用地址，先禁用；文案直接说明在等什么 */
+                      disabled={submitting || uploadingVideo || uploadingImage || storeState === 'storing'}
+                      title={storeState === 'storing' ? '视频还在后台转存，稍候几秒' : undefined}
                       onClick={() => void submitPrompt()}
                     >
-                      {submitting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Sparkles className="mr-1.5 h-4 w-4" />}
-                      生成提示词
+                      {submitting || storeState === 'storing'
+                        ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                        : <Sparkles className="mr-1.5 h-4 w-4" />}
+                      {storeState === 'storing' ? '视频转存中…' : '生成提示词'}
                     </Button>
                   </>
                 ) : (
@@ -994,6 +1150,11 @@ export function NarrationDialog({ open, onOpenChange, onCreated, onSwitchToDance
         onPick={(url) => {
           setSourceUrl(url);
           setSourceName('已裁剪片段');
+          /* [v290] 裁剪产物本身就在自己存储里，必须把链接预览清掉，
+             否则 {previewUrl || sourceUrl} 会一直显示原抖音视频，用户会以为裁剪没生效 */
+          setPreview('');
+          setPreviewPct(-1);
+          setStoreState('done');
         }}
       />
     </>

@@ -1,6 +1,6 @@
 /* 个人设置页 — 账户信息 / 团队与权限 / 兑换码核销 */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, CalendarDays, Coins, Gift, KeyRound, Loader2, Save, ShieldCheck, User, Users } from 'lucide-react';
+import { Building2, CalendarDays, Coins, Gift, KeyRound, Loader2, Mail, Save, ShieldCheck, Smartphone, User, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -17,15 +17,28 @@ import type { RedeemRecord } from '@/types';
 
 const STATUS_LABEL: Record<number, string> = { 0: '未使用', 1: '已使用', 2: '已作废' };
 
+/** 与后端 VerifyCodeService.EMAIL 同一口径 */
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const msgOf = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请稍后重试');
+
 export const SettingsPage: React.FC = () => {
-  const { currentUser, projects, changePassword, logout, applyBalance } = useApp();
-  const [username, setUsername] = useState(currentUser?.username ?? '');
+  const { currentUser, projects, changePassword, logout, applyBalance, updateEmail } = useApp();
+  /* [v292] 邮箱：可直接编辑并保存（用户明确要求改绑不走验证码） */
+  const [email, setEmail] = useState(currentUser?.email ?? '');
+  const [emailErr, setEmailErr] = useState('');
+  const [emailSaved, setEmailSaved] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [code, setCode] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [records, setRecords] = useState<RedeemRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
+
+  /* 外部刷新过用户信息（例如登录态恢复）时把输入框对齐 */
+  useEffect(() => {
+    setEmail(currentUser?.email ?? '');
+  }, [currentUser?.email]);
 
   const loadRecords = useCallback(async () => {
     setLoadingRecords(true);
@@ -38,7 +51,21 @@ export const SettingsPage: React.FC = () => {
 
   useEffect(() => { void loadRecords(); }, [loadRecords]);
 
-  const handleSaveProfile = () => toast.success('账号信息已更新');
+  const handleSaveEmail = async () => {
+    const mail = email.trim();
+    if (!mail) { setEmailErr('请输入邮箱'); return; }
+    if (!EMAIL_RE.test(mail)) { setEmailErr('请输入正确的邮箱地址'); return; }
+    setEmailErr('');
+    setEmailSaved(false);
+    setSavingEmail(true);
+    try {
+      await updateEmail(mail);
+      setEmailSaved(true);
+    } catch (e) {
+      setEmailErr(msgOf(e));
+    }
+    setSavingEmail(false);
+  };
   const handleChangePwd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPwd.length < 6) { toast.error('新密码至少 6 位'); return; }
@@ -119,11 +146,44 @@ export const SettingsPage: React.FC = () => {
             <Card className="shadow-card">
               <CardHeader><CardTitle className="text-base">账号信息</CardTitle></CardHeader>
               <CardContent className="space-y-4">
+                {/* [v292] 原来这里是个「点了只弹一句已更新、什么都不写库」的假保存按钮。
+                    现在拆成：用户名/手机号只读展示，只有邮箱可编辑并真正落库。 */}
                 <div className="space-y-2">
-                  <Label htmlFor="username">用户名</Label>
-                  <Input id="username" value={username} onChange={(e) => setUsername(e.target.value)} />
+                  <Label className="flex items-center gap-1.5 text-muted-foreground"><User className="h-3.5 w-3.5" />用户名</Label>
+                  <Input value={currentUser?.username ?? ''} readOnly className="bg-secondary/40 font-mono text-xs" />
                 </div>
-                <Button onClick={handleSaveProfile}><Save className="h-4 w-4 mr-2" />保存修改</Button>
+                <div className="space-y-2">
+                  <Label className="flex items-center gap-1.5 text-muted-foreground"><Smartphone className="h-3.5 w-3.5" />手机号</Label>
+                  <Input
+                    value={currentUser?.phone ?? ''}
+                    readOnly
+                    placeholder="未绑定"
+                    className="bg-secondary/40 font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="set-email" className="flex items-center gap-1.5 text-muted-foreground">
+                    <Mail className="h-3.5 w-3.5" />邮箱
+                  </Label>
+                  <Input
+                    id="set-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => { setEmail(e.target.value); setEmailErr(''); setEmailSaved(false); }}
+                    placeholder="用于接收验证码与登录"
+                    autoComplete="email"
+                  />
+                  {emailErr && <p data-testid="email-error" className="text-xs text-destructive">{emailErr}</p>}
+                  {!emailErr && emailSaved && <p data-testid="email-saved" className="text-xs text-emerald-500">已保存</p>}
+                  <Button
+                    size="sm"
+                    onClick={() => void handleSaveEmail()}
+                    disabled={savingEmail || email.trim() === (currentUser?.email ?? '')}
+                  >
+                    {savingEmail ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
+                    {savingEmail ? '保存中…' : '保存邮箱'}
+                  </Button>
+                </div>
               </CardContent>
             </Card>
 

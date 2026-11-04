@@ -122,6 +122,19 @@ export const UserLayout: React.FC<{ children?: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('yingju:task-change', onTaskChanged);
   }, []);
 
+  /* [v285] 🔴 撤回 v284「进入系统就预取 52MB 深度模型」。
+     用户实测云端：「进系统好卡，任务列表一直在加载，点击项目之后很久才反应」。
+
+     🔴 根因（v284 我判断错的地方）：模型和 API 走的是**同一台 ECS、同一个 nginx、同一份出网带宽**。
+        进系统就拉 52MB，等于把服务器出网全部占满 —— 而首页会同时打 5 个轮询接口
+        （generation-tasks / video-tasks / script-tasks / tasks / pipelines），
+        点项目又要打一批；它们全部排在 52MB 后面，于是「任务列表一直加载」「点项目很久才反应」。
+        v284 我只算了「客户端这 52MB 值不值」，漏了「服务端出网被自己占满」——
+        服务端带宽是**所有在线用户共享**的，比客户端更脆弱。
+     🔴 结论：**只要模型还由本站下发，就绝不能在任何「用户正在正常使用页面」的时机预取。**
+        想恢复「进系统就下」，唯一前提是先把模型搬到 OSS/CDN（另一条带宽链路），否则必然复发。
+        见 lib/depthCapture.ts 的 MODEL_URL 注释。 */
+
   /* [v244] 修 bug（用户报：「项目列表点『继续创作』进去 → 再点上方『项目列表』，
      选中的项目无缘无故变了」）。
      🔴 根因：`selectedProjectId` 的口径是「URL → localStorage → 列表第一个」，

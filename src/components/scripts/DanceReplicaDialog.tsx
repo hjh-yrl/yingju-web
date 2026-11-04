@@ -39,9 +39,11 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/services/api';
 import { cn } from '@/lib/utils';
+/* [v290] 抖音直链取流：必须 no-referrer，否则被防盗链 403（见该文件注释里的四组实测） */
+import { fetchDouyinPreview } from '@/lib/douyinPreview';
 /* [v269] 深度动捕：把用户上传的舞蹈视频在**浏览器内**转成深度图视频（ONNX Depth-Anything），
    它才是实际下发给模型的那一份参考视频 —— 见 startDepth 的注释。 */
-import { captureDepthVideo, warmupDepthModel, type DepthProgress } from '@/lib/depthCapture';
+import { captureDepthVideo, prefetchDepthModel, warmupDepthModel, type DepthProgress } from '@/lib/depthCapture';
 /* [v266] 识别结果的结构与口播共用（后端同一个 classify 端点） */
 import type { NarrationClassifyItem } from '@/types';
 /* [v270] 裁剪工作台：与口播共用（后端 /narration/video-timeline + /narration/trim-video，
@@ -127,6 +129,13 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
   const [characterThumb, setCharacterThumb] = useState('');
   /* ---- 参考视频 ---- */
   const [videoUrl, setVideoUrl] = useState('');
+  /* [v290] 链接解析的预览地址（抖音直链取成的 blob）。
+     云端主站出网只有 ~1Mbps，转存一条 10MB 视频要 76~92 秒；
+     后端改成 async 后 1 秒就回直链，这里立刻取流放出来，转存在后台跑完再换正式 URL。 */
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [storeState, setStoreState] = useState<'idle' | 'storing' | 'done' | 'failed'>('idle');
+  const previewUrlRef = useRef('');
+  const storePollRef = useRef<number | null>(null);
   /** 秒；从视频元数据真读，读不到为 0（此时不显示总价，只显示单价） */
   const [videoSeconds, setVideoSeconds] = useState(0);
   /* ---- [v269] 深度动捕（实际下发给模型的那一份参考视频） ----
@@ -208,6 +217,19 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
     if (genTimerRef.current !== null) { window.clearInterval(genTimerRef.current); genTimerRef.current = null; }
   }, []);
 
+  /* [v285] 深度模型 52MB 的预取**退回本弹窗内**（v284 曾提到 UserLayout「进系统就下」，
+     云端实测把服务器出网占满 → 任务列表一直转、点项目没反应，已撤回）。
+
+     现在只在「用户明确打开跳舞复刻」时后台预取：这一刻用户本来就要等这个功能，
+     不会因为他在别的页面正常使用时被抢带宽。
+     ⚠️ 仍走本站 nginx（和 API 同一条出网），所以**不要在别的时机提前**；
+        真要「进系统就下」，前提是先把模型搬到 OSS/CDN（另一条带宽链路）。
+     只预取到磁盘缓存，不建 session、不占内存；pickVideo 的 warmupDepthModel 到时直接命中。 */
+  useEffect(() => {
+    if (!open) return;
+    prefetchDepthModel();
+  }, [open]);
+
   /* ---- 模型下拉：只列「能吃参考视频」的视频模型 ----
      取不到就回落到设计图上的 Seedance 2.0 Mini，保证界面不会空着。 */
   useEffect(() => {
@@ -235,11 +257,13 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
   /* ---- 时长：参考视频就位后真读元数据 ----
      用途只有两个：① 展示总价；② 让用户知道复刻多长。读不到就退回「按秒计」的单价文案。 */
   useEffect(() => {
-    if (!videoUrl) { setVideoSeconds(0); return; }
+    /* [v290] 优先用 blob 预览地址取时长：它是本地文件，元数据读得比远端 URL 快且不受转存影响 */
+    const src = previewUrl || videoUrl;
+    if (!src) { setVideoSeconds(0); return; }
     const v = document.createElement('video');
     v.preload = 'metadata';
     v.muted = true;
-    v.src = videoUrl;
+    v.src = src;
     const onMeta = () => {
       const d = Number.isFinite(v.duration) ? v.duration : 0;
       setVideoSeconds(d);
@@ -247,7 +271,7 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
     };
     v.addEventListener('loadedmetadata', onMeta);
     return () => { v.removeEventListener('loadedmetadata', onMeta); v.removeAttribute('src'); };
-  }, [videoUrl]);
+  }, [videoUrl, previewUrl]);
 
   /* [v264] 积分：**按条**（随清晰度变），不再按秒。
      与后端 videoCost 同源：720P=300 / 480P=180，改清晰度数字立刻变。 */
@@ -340,6 +364,11 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
     try {
       const r = await api.narrationUploadVideo(file);
       setVideoUrl(r.url);
+      /* [v290] 换成上传的本地视频：链接解析留下的预览 blob 和后台转存都不再需要，
+         不清的话预览框还会显示上一条抖音视频，用户会以为上传没生效 */
+      stopStorePoll();
+      setPreview('');
+      setStoreState('done');
       /* [v269] 原视频上传成功 → 立刻在浏览器内做深度动捕（原片不出本机，只上传深度图） */
       void startDepth(file);
     } catch (e) {
@@ -347,30 +376,108 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
     } finally { setBusy(null); }
   }, [startDepth]);
 
+  /** [v290] 设置预览 objectURL：先 revoke 上一个，否则连解析几个大视频会把内存吃满 */
+  const setPreview = useCallback((next: string) => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = next;
+    setPreviewUrl(next);
+  }, []);
+
+  /** [v290] 停转存轮询。换链接/卸载必须调，否则旧任务的回调晚到会把新视频状态覆盖掉 */
+  const stopStorePoll = useCallback(() => {
+    if (storePollRef.current !== null) {
+      window.clearInterval(storePollRef.current);
+      storePollRef.current = null;
+    }
+  }, []);
+
+  /** [v290] 轮询后台转存：done 才拿到能真正下发给后端的正式地址 */
+  const startStorePoll = useCallback((taskId: string) => {
+    stopStorePoll();
+    const tick = async () => {
+      try {
+        const s = await api.narrationResolveStore(taskId);
+        if (s.status === 'done' && s.url) {
+          setVideoUrl(s.url);
+          setStoreState('done');
+          stopStorePoll();
+        } else if (s.status === 'failed' || s.status === 'unknown') {
+          setStoreState('failed');
+          setError(s.status === 'unknown'
+            ? '后台转存已过期，请重新解析链接'
+            : `视频转存失败：${s.error || '未知原因'}`);
+          stopStorePoll();
+        }
+      } catch {
+        /* 单次网络抖动不打断轮询，下一轮再试 */
+      }
+    };
+    void tick();
+    storePollRef.current = window.setInterval(tick, 2000);
+  }, [stopStorePoll]);
+
+  /* [v290] 卸载时释放最后的 objectURL 并停轮询 */
+  useEffect(() => () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    if (storePollRef.current !== null) {
+      window.clearInterval(storePollRef.current);
+    }
+  }, []);
+
   /* 链接解析：后端「解析 → 下载 → 转存 MinIO」后返回可播放地址。
-     冷启动解析抖音页 ≈40s（v245 实测），所以必须给「解析中」态并禁止重复提交。 */
+     [v281] 详情接口正常 1s 内；降级 chrome 时冷启动 ≈40s（v245 实测），
+     所以必须给「解析中」态并禁止重复提交。
+
+     [v287] 🔴 修「云端点解析转圈特别久」：原来把「为深度动捕取回整段视频字节」
+     （`await fetch(r.url).blob()`，实测这类视频 43MB）留在 `setBusy(null)` **之前**，
+     于是「解析中」的转圈要等整个文件下完才结束 —— 云端出网带宽小，这 43MB 就是几十秒。
+     解析接口本身只要 1s（实测），用户看到的「慢」几乎全是这一段。
+     现在：解析一拿到 URL 就结束转圈，取字节扔到后台做，失败也只影响深度动捕。 */
   const resolveLink = useCallback(async () => {
     const url = linkInput.trim();
     if (!url) { setError('请先粘贴链接'); return; }
     resetFeedback();
     setBusy('resolve');
+    /* [v290] 换新链接：清掉上一次的预览 blob 和转存轮询 */
+    stopStorePoll();
+    setPreview('');
+    setVideoUrl('');
+    setStoreState('idle');
     try {
-      const r = await api.narrationResolveLink(url);
-      setVideoUrl(r.url);
+      /* [v290] async：后端 1 秒内返回抖音直链，转存丢后台（云端出网 1Mbps，同步转存要几十秒） */
+      const r = await api.narrationResolveLink(url, { async: true });
       if (r.durationMs > 0) setVideoSeconds(r.durationMs / 1000);
-      /* [v269] 解析出来的视频（已转存到我们自己的 MinIO，CORS 已放开）同样要做深度动捕；
-         取字节失败就跳过 —— 深度动捕是增强项，绝不能因此让用户没法继续。 */
-      try {
-        const blob = await fetch(r.url).then((x) => x.blob());
-        void startDepth(blob);
-      } catch {
-        setDepthState('failed');
-        setDepthNote('视频取回失败，本次直接用原视频生成');
+      /* 取一次流，两用：
+         ① 立刻出画面（blob 在本地，preload 能直接解出首帧）
+         ② 直接喂深度动捕 —— 原实现是再 fetch 一遍 r.url，本地已有字节就不该下载第二次 */
+      const urls = r.previewUrls?.length ? r.previewUrls : (r.url ? [r.url] : []);
+      if (urls.length) {
+        try {
+          const blob = await fetchDouyinPreview(urls);
+          setPreview(URL.createObjectURL(blob));
+          /* [v269] 解析出来的视频同样要做深度动捕；取流失败就跳过 —— 增强项，绝不能挡用户继续 */
+          void startDepth(blob);
+        } catch {
+          setDepthState('failed');
+          setDepthNote('视频取回失败，本次直接用原视频生成');
+        }
+      }
+      /* 正式地址（能真正下发给后端的那个）要等后台转存完成 */
+      if (r.url) {
+        setVideoUrl(r.url);
+        setStoreState('done');
+      } else if (r.storeTaskId) {
+        setStoreState('storing');
+        startStorePoll(r.storeTaskId);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '链接解析失败');
     } finally { setBusy(null); }
-  }, [linkInput, startDepth]);
+  }, [linkInput, startDepth, stopStorePoll, setPreview, startStorePoll]);
 
   /* 一键粘贴：优先 Clipboard API；被拒绝时直接说明，不让用户对着空框发呆 */
   const pasteFromClipboard = useCallback(async () => {
@@ -421,7 +528,13 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
   const goClassify = () => {
     resetFeedback();
     if (!characterUrl) { setError('请先上传人物图'); return; }
-    if (!videoUrl) { setError('请上传参考视频，或粘贴链接后点「解析视频」'); return; }
+    /* [v290] 已能预览但文件还在后台往存储里传：给出准确原因，别让用户以为没反应 */
+    if (!videoUrl) {
+      setError(storeState === 'storing'
+        ? '视频还在后台转存，稍等几秒再生成'
+        : '请上传参考视频，或粘贴链接后点「解析视频」');
+      return;
+    }
     if (tooShort) { setError(`参考视频不能短于 ${MIN_REF_SECONDS} 秒`); return; }
     /* [v269] 解析（浏览器内深度动捕）还在跑 → 别让用户以为按钮坏了。
        [v269b] 已删掉「跳过解析」入口，所以这里只提示等待、不再指引第二条出路 */
@@ -787,14 +900,19 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
               </div>
 
               <div className="grid grid-cols-1 gap-3 rounded-2xl border border-border bg-card p-3 sm:grid-cols-[128px_auto_1fr] sm:items-center">
-                {videoUrl ? (
+                {previewUrl || videoUrl ? (
                   <div className="relative w-[128px]">
-                    <video src={videoUrl} muted playsInline preload="metadata" className="aspect-[3/4] w-full rounded-xl border border-border object-cover" />
+                    {/* [v290] 转存未完成时先用 blob 预览，完成后自动切正式 URL */}
+                    <video src={previewUrl || videoUrl} muted playsInline preload="auto" className="aspect-[3/4] w-full rounded-xl border border-border object-cover" />
                     <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] leading-4 text-white">1/1 ↑</span>
                     <button
                       type="button" aria-label="移除参考视频"
                       onClick={() => {
                         setVideoUrl(''); setVideoSeconds(0); resetFeedback();
+                        /* [v290] 预览 blob 与后台轮询一起清掉，否则移除后画面还在 */
+                        stopStorePoll();
+                        setPreview('');
+                        setStoreState('idle');
                         /* [v269] 换/删视频必须把上一条的深度产物一起作废，否则会用旧深度图配新视频 */
                         depthAbortRef.current?.abort();
                         setDepthUrl(''); setDepthState('idle'); setDepthPct(0); setDepthNote('');
@@ -885,7 +1003,9 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
                   [v269b] 用户要求对外**不出现「深度动捕」这个词**，统一叫「解析中」；
                   完成时也不再报一句成功文案（只在转圈消失、按钮恢复可用）——
                   这条链路的产物是给模型用的中间件，不是用户需要关心的结果。 */}
-              {videoUrl && depthState !== 'idle' && (
+              {/* [v290] 用 previewUrl||videoUrl：链接解析后深度动捕立刻就在跑（喂的是已下载的 blob），
+                  此时 videoUrl 还没填，用 videoUrl 判断会让进度条整段时间不显示 */}
+              {(previewUrl || videoUrl) && depthState !== 'idle' && (
                 <div className="space-y-1.5" data-testid="dance-depth">
                   {depthState === 'capturing' && (
                     <>
@@ -1370,7 +1490,7 @@ export const DanceReplicaDialog: React.FC<Props> = ({ open, onOpenChange, onSwit
         <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
           <DialogContent className="max-w-[calc(100%-2rem)] md:max-w-[520px] p-3" hideClose>
             <DialogHeader className="sr-only"><DialogTitle>参考视频预览</DialogTitle></DialogHeader>
-            {videoUrl && <video src={videoUrl} controls autoPlay className="w-full rounded-lg" />}
+            {(previewUrl || videoUrl) && <video src={previewUrl || videoUrl} controls autoPlay className="w-full rounded-lg" />}
             <Button variant="outline" size="sm" className="mt-1" onClick={() => setPreviewOpen(false)}>关闭</Button>
           </DialogContent>
         </Dialog>
