@@ -318,7 +318,14 @@ const TaskCard = React.memo(({ task }: { task: TaskItem }) => {
   /* [v239] 口播任务**落库后**才可点击（跳该项目的分镜页）；还在生成提示词时没有 projectId，
      点了也无处可去 —— 与 canJumpVideo 同一判据口径（有 projectId 才给入口）。 */
   const canJumpNarration = isNarration && !!task.projectId;
-  const canJump = canJumpVideo || canJumpAsset || canJumpScript || isReverseJump || canJumpNarration;
+  /* [v296] 数字人口播任务：点击回首页并重新打开数字人弹窗，定位到这条任务看结果。
+     走 URL 参数 `?dhTask=<id>`（与拆解的 reverseTask 同一套思路）——
+     弹窗挂在 DashboardPage，任务栏挂在 UserLayout，两者没有共同父级能传 state；
+     用 query 既能跨层传递，又能让「刷新后仍可恢复」自然成立。
+     🔴 这里永远可跳（不要求 projectId）：数字人任务本来就不属于任何项目。 */
+  const isDigitalHumanJump = task.type === 'digitalHuman' && !!task.digitalHumanTaskId;
+  const canJump = canJumpVideo || canJumpAsset || canJumpScript || isReverseJump
+    || canJumpNarration || isDigitalHumanJump;
 
   /* [V12] 进行中的「分镜生成 / 分镜镜头生成」也要能取消（用户 2026-10-10 要求：
      「任务在进行中的也要有个取消按钮，不止要已完成的可以取消」）。
@@ -403,6 +410,10 @@ const TaskCard = React.memo(({ task }: { task: TaskItem }) => {
   return (
     <div className="group relative">
       <div
+        /* [v296] 卡片可被定位：类型挂在 data-task-type 上，
+           便于「只找数字人任务」这类查询不用去猜标题文案（文案随时会改）。 */
+        data-testid={`task-card-${task.id}`}
+        data-task-type={task.type}
         className={cn(
           /* v50(问题5): 三行堆叠（标题 / 开始时间+状态 / 进度+总耗时），全字段 whitespace-nowrap 防折行
              [v162e-7] 用户要求「状态单独挪到第二行跟开始时间一起，不要相差很大」→
@@ -423,7 +434,10 @@ const TaskCard = React.memo(({ task }: { task: TaskItem }) => {
                  落点优先用任务自带的 projectId（项目内页），没有就回项目列表页
                  —— 两处都挂了 VideoReverseDialog，能接住这个参数。 */
               const qs = `reverseTask=${encodeURIComponent(task.reverseTaskId!)}`;
-              navigate(task.projectId ? `/project/${task.projectId}/script-edit?${qs}` : `/dashboard?${qs}`);
+              /* [v296] 🔴 落点必须是 `/` 不是 `/dashboard`：路由表里项目列表页的 path 就是 `/`
+                 （见 routes.tsx），`/dashboard` 会命中 `path="*"` → `Navigate to="/" replace`，
+                 **query 被整条丢掉** → 弹窗永远打不开，点了像没反应。 */
+              navigate(task.projectId ? `/project/${task.projectId}/script-edit?${qs}` : `/?${qs}`);
             } else if (canJumpVideo) {
               /* [v231] 进新界面：分镜管理页 + ?shot= 直达（页内嵌制作工作台），不再去 /video-studio */
               navigate(`/project/${encodeURIComponent(task.projectId!)}/storyboard-management?shot=${encodeURIComponent(task.shotId!)}`);
@@ -432,6 +446,13 @@ const TaskCard = React.memo(({ task }: { task: TaskItem }) => {
             } else if (canJumpNarration) {
               /* [v239] 口播已落库 → 进该项目的分镜管理页（生成的分镜就在那里看） */
               navigate(`/project/${encodeURIComponent(task.projectId!)}/storyboard-management`);
+            } else if (isDigitalHumanJump) {
+              /* [v296] 数字人口播 → 回首页并用 ?dhTask= 打开数字人弹窗，展示这条任务的结果/进度。
+                 不弹错误详情分支之外的窗口：用户点的就是「看这条」，
+                 跳走再让他自己找入口是多余的一步。
+                 ⚠️ 路径写 `/`：项目列表页的 route 是 `/`，写 `/dashboard` 会走 path="*" 
+                 的兜底重定向并把 query 丢掉（实测踩到，弹窗不会开）。 */
+              navigate(`/?dhTask=${encodeURIComponent(task.digitalHumanTaskId!)}`);
             } else {
               navigate(scriptJumpTo(task.projectId!));
             }
@@ -448,7 +469,8 @@ const TaskCard = React.memo(({ task }: { task: TaskItem }) => {
           : canJumpVideo ? '点击定位到该分镜的制作页'
             : canJumpAsset ? '点击进入资产库查看该项目资产'
               : canJumpNarration ? '点击进入该项目的分镜管理页'
-                : canJumpScript ? '点击进入对应的制作页面' : undefined}
+                : isDigitalHumanJump ? '点击查看这条数字人口播'
+                  : canJumpScript ? '点击进入对应的制作页面' : undefined}
       >
         {/* [v162e-7] 第1行：**标题独占**，最右放「取消」按钮。
             [v162e-8] 用户反馈「取消任务那个按钮…放在第一行最右边，放第二行生成的时候前面那个

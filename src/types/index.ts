@@ -1426,6 +1426,9 @@ export interface PortraitItem {
   /** true=平台公共（所有人可见）；false=私有 */
   isPublic: boolean;
   createdAt: string;
+  /** [v303] 我给这个形象绑定的音色；null/缺省=没绑，或绑的音色已经不可用。
+      选形象时用它自动带出音色。 */
+  voiceType?: string | null;
 }
 
 /** 导入结果逐条报告：一条失败不影响其余，便于用户看清哪几个 ID 失效了 */
@@ -1442,4 +1445,104 @@ export interface PortraitImportResp {
   success: number;
   failed: number;
   items: PortraitImportItem[];
+}
+
+/* ================= [v293] 数字人口播 ================= */
+
+/**
+ * 数字人任务状态。
+ *
+ * 🔴 注意：`dialogue` 是「数字人说什么」的唯一来源 —— 火山 s2v 接口没有文本字段，
+ * 服务端拿到台词先合成音频，再用音频驱动口型。`prompt` 只控制动作表情。
+ */
+export type DigitalHumanStatus =
+  | 'pending'
+  | 'tts'
+  | 'creating'
+  | 'generating'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+export interface DigitalHumanTask {
+  id: string;
+  status: DigitalHumanStatus;
+  currentStep: string;
+  imageUrl: string;
+  dialogue: string;
+  audioUrl: string | null;
+  videoUrl: string | null;
+  error: string | null;
+  creditsCost: number;
+  creditsRefunded: number;
+  createdAt: string;
+  /** [v296] 任务栏卡片算「总耗时」用（= updatedAt - createdAt），后端 v296 起返回 */
+  updatedAt: string;
+}
+
+export interface DigitalHumanTaskResp {
+  task: DigitalHumanTask;
+  /** true=命中 5 分钟幂等窗口，没有重复扣费 */
+  reused: boolean;
+}
+
+/** 音色选项：voiceType 是火山官方 voice_type */
+export interface DigitalHumanVoice {
+  voiceType: string;
+  label: string;
+  /** [v301] 音色改成用户级可维护后加的：来源与状态 */
+  id?: string;
+  demoAudioUrl?: string | null;
+  /** builtin/added/bound/cloned */
+  source?: string;
+  /** ready/training/failed —— 非 ready 的不能选来合成 */
+  status?: string;
+}
+
+export interface DigitalHumanVoiceResp {
+  voices: DigitalHumanVoice[];
+  /** false=后端没配火山语音合成，此时应直接告知用户而不是让他点 */
+  ttsReady: boolean;
+  ttsHint: string | null;
+}
+
+/* ================= [v301] 我的音色 ================= */
+
+/**
+ * 我的音色。
+ *
+ * ⚠️ `voiceType` 与 `resourceId` 是一条对：系统音色配 seed-tts-2.0，
+ * 复刻音色必须配 seed-icl-2.0，配错不是「音质差」而是直接报错。
+ */
+export interface MyVoice {
+  id: string;
+  name: string;
+  voiceType: string;
+  resourceId: string;
+  /** builtin=系统池播种 / added=从池添加 / bound=绑定已有 ID / cloned=本站复刻 */
+  source: string;
+  sourceLabel: string;
+  /** ready / training / failed / recycled（recycled=音色位被回收腾给别人了，需重新复刻） */
+  status: string;
+  statusLabel: string;
+  failReason: string | null;
+  demoAudioUrl: string | null;
+  sampleAudioUrl: string | null;
+  sampleText: string | null;
+  enabled: boolean;
+  sortNo: number;
+  createdAt: string;
+}
+
+export interface MyVoiceListResp {
+  items: MyVoice[];
+  /** 系统池里「我还没有的」，用于一键添加 */
+  pool: MyVoice[];
+  cloneReady: boolean;
+  cloneNotReady: string | null;
+  ttsReady: boolean;
+  ttsNotReady: string | null;
+  /** [v301] 平台还剩几个可分配的音色位。
+      [v302] 界面不再展示，也不再拿它拦提交 —— 满了后端会自动回收最久未用的 */
+  slotFree?: number;
 }

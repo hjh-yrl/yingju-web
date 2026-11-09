@@ -163,6 +163,77 @@ export async function rejectToolCall(toolCallId: string): Promise<void> {
   }).catch(() => undefined);
 }
 
+/* ==================== [v305] 直连体检 ====================
+   🔴 这个接口**不经过大模型**，纯后端规则算完直接回，几百毫秒、零积分。
+   所以可以随面板打开、切项目随便调 —— 走 /assistant/chat 的话，用户只是打开
+   看一眼面板也要付一次模型推理的钱。
+
+   隔离原则同历史接口：体检失败不能影响正常对话，失败返回 null，调用方静默不显示那一行。 */
+
+export interface AuditSample {
+  name: string;
+  id: string;
+  /** [v307] 该规则的工具除主键外还需要的额外必填参数（如 review_asset_image 要 imageId）。
+      没有额外参数时是空对象，不会是 null。 */
+  fixArgs?: Record<string, string>;
+}
+
+export interface AuditTask {
+  code: string;
+  severity: 'P0' | 'P1' | 'P2';
+  domain: 'script' | 'asset' | 'shot';
+  /** 这一类问题涉及多少个对象（不是多少条数据行） */
+  count: number;
+  /** 数量单位：「个」/「集」/「幕」。拼「19 集」而不是「19 个」 */
+  unit: string;
+  fact: string;
+  suggest: string;
+  fixWith: string;
+  /** [v307] 当前页面是否真的注入了 fixWith 这个工具。
+      🔴 必须由后端算：面板是全局挂载的、清单在任何项目页都能看到，
+      但页面专属工具是按 pageContext 注入的 —— 前端猜不出来，猜错就变成「点了它说做不到」。
+      false 或 fixWith 为空 → 渲染成「需手动」，不给可点按钮。 */
+  fixableHere?: boolean;
+  samples: AuditSample[];
+}
+
+export interface AuditResult {
+  projectId: string;
+  projectName: string;
+  /** 问题「类」数 —— 面板上说的「3 个问题」指这个 */
+  totalTasks: number;
+  /** 涉及对象总数 */
+  totalRows: number;
+  p0: number;
+  p1: number;
+  p2: number;
+  tasks: AuditTask[];
+}
+
+/** 跑一次体检。失败返回 null，调用方静默处理（不弹窗、不打断对话）
+ *  [v307] pageContext 必须传：后端据此算出每条任务「在当前页面点了能不能真修」。
+ *  不传的话后端按「全部可修」返回，用户点了就会听到「我做不到」—— 这正是要修的那个 bug。 */
+export async function fetchAudit(
+  projectId: string,
+  pageContext?: string,
+  signal?: AbortSignal,
+): Promise<AuditResult | null> {
+  if (!projectId) return null;
+  const token = tokenStore.get();
+  const qs = new URLSearchParams({ projectId });
+  if (pageContext) qs.set('pageContext', pageContext);
+  try {
+    const res = await fetch(`${API_BASE}/assistant/audit?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as AuditResult;
+  } catch {
+    return null;
+  }
+}
+
 /* ==================== 会话历史（[v249]） ====================
    🔴 隔离原则：历史属于「锦上添花」，它任何一个失败都**不能**影响主对话。
    所以这三个函数**永不抛异常**，失败返回空 + ok:false，调用方据此显示「加载失败」，

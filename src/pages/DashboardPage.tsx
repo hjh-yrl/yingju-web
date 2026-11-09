@@ -15,6 +15,7 @@ import {
   Search,
   Settings2,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
@@ -26,6 +27,8 @@ import { VideoReverseDialog } from '@/components/scripts/VideoReverseDialog';
 import { NarrationDialog } from '@/components/scripts/NarrationDialog';
 /* [v263] 跳舞复刻弹窗（入口在「口播视频生成」左侧） */
 import { DanceReplicaDialog } from '@/components/scripts/DanceReplicaDialog';
+/* [v293] 数字人口播弹窗（入口在「舞蹈复刻」左侧）—— 图 + 台词 → 说这句话的视频 */
+import { DigitalHumanDialog } from '@/components/scripts/DigitalHumanDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -151,6 +154,8 @@ export const DashboardPage: React.FC = () => {
   const [narrationOpen, setNarrationOpen] = useState(false);
   /* [v263] 跳舞复刻弹窗开关（位于「口播视频生成」左侧） */
   const [danceOpen, setDanceOpen] = useState(false);
+  /* [v293] 数字人口播弹窗开关（位于「舞蹈复刻」左侧，用户指定位置） */
+  const [digitalHumanOpen, setDigitalHumanOpen] = useState(false);
 
   /* [v259][bugfix] 进入列表页时刷新一次项目数据。
      卡片上的「当前进度 x/4」是拿 project.assets / shotCount 推导的，而资产库、分镜管理、
@@ -168,6 +173,22 @@ export const DashboardPage: React.FC = () => {
     setReverseTaskId(rid);
     setReverseOpen(true);
     setSearchParams((prev) => { prev.delete('reverseTask'); return prev; }, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  /* [v296] 数字人口播任务卡点击 → `/?dhTask=<id>`：打开弹窗并定位到那条任务。
+     🔴 是 `/?`，不是 `/dashboard?` —— 本页在路由表里挂的就是 `/`，
+        `/dashboard` 会命中 `path="*"` 的兜底 `Navigate to="/" replace`，
+       **query 被整条丢掉**，弹窗永远打不开（点了像没反应）。实测踩到。
+     与上面 reverseTask 同一套口径：处理完立即清参，否则用户手动关窗后会被参数again弹出来。
+     🔴 必须**同时** setDigitalHumanOpen(true)：弹窗是常驻渲染的（open 控制显隐），
+        只设 taskId 不置 open 的话，任务在跑也看不见任何东西。 */
+  const [digitalHumanTaskId, setDigitalHumanTaskId] = useState('');
+  useEffect(() => {
+    const did = searchParams.get('dhTask') || '';
+    if (!did) return;
+    setDigitalHumanTaskId(did);
+    setDigitalHumanOpen(true);
+    setSearchParams((prev) => { prev.delete('dhTask'); return prev; }, { replace: true });
   }, [searchParams, setSearchParams]);
 
   /* [v133l] 顶部 + 按钮带 ?create=1 参数 → 自动弹出新建弹窗；
@@ -320,6 +341,10 @@ export const DashboardPage: React.FC = () => {
           <h1 className="text-2xl font-bold text-balance">项目列表</h1>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {/* [v293] 数字人口播：位于「舞蹈复刻」**左侧**（用户指定位置）→ 弹窗 */}
+          <Button variant="outline" data-testid="dashboard-digital-human" onClick={() => setDigitalHumanOpen(true)}>
+            <UserRound className="h-4 w-4 mr-2" /> 数字人口播
+          </Button>
           {/* [v263] 跳舞复刻：位于「口播视频生成」**左侧**（用户指定位置）→ 弹窗 */}
           <Button variant="outline" data-testid="dashboard-dance-replica" onClick={() => setDanceOpen(true)}>
             <Clapperboard className="h-4 w-4 mr-2" /> 舞蹈复刻
@@ -580,6 +605,15 @@ export const DashboardPage: React.FC = () => {
         allowPickProject
         resumeTaskId={reverseTaskId || undefined}
         onCommitted={async (pid) => { await refreshProjects(); navigate(`/project/${pid}`); }}
+      />
+
+      {/* [v293] 数字人口播：图 + 台词 → 说这句话的视频。
+          [v296] 点生成即关窗、任务进右侧任务栏、完成后再自动弹回来（轮询在组件内）。
+          initialTaskId：从任务栏点卡片进来时定位到那条任务。 */}
+      <DigitalHumanDialog
+        open={digitalHumanOpen}
+        onOpenChange={setDigitalHumanOpen}
+        initialTaskId={digitalHumanTaskId || undefined}
       />
 
       {/* [v237] 口播视频生成：关窗后任务仍在跑，生成完自动重新弹窗（逻辑在组件内轮询） */}

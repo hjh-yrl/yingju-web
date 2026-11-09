@@ -77,6 +77,11 @@ import type {
   WorkflowNodeId,
   PortraitItem,         // [v292] 本地人像库
   PortraitImportResp,   // [v292]
+  MyVoice,              // [v301] 我的音色
+  MyVoiceListResp,      // [v301]
+  DigitalHumanTask,      // [v293] 数字人口播任务
+  DigitalHumanTaskResp,  // [v293]
+  DigitalHumanVoiceResp, // [v293]
 } from '@/types';
 /* [v278] 「项目统计变了」信号：步骤条的完成态来自 useApp().projects，而那份列表只在布局挂载时拉一次。
    写接口成功后在这里统一广播一次 → 步骤条自动跟上（导入剧本后「下一步」立刻从剧本确认变成分镜制作）。 */
@@ -1115,6 +1120,18 @@ export const api = {
   resyncVolcAsset: (assetId: string) =>
     request<{ assetId: string; name: string; kind: string; prevVolcId: string | null; message: string }>(`admin/volc-asset-config/resync/${encodeURIComponent(assetId)}`, { method: 'POST' }),
 
+  /* [v294] 火山语音合成配置（数字人口播的前置依赖）。
+     ⚠️ 与上面的火山人像库是**两套完全不同的凭据**：
+        人像库 = AccessKeyId + SecretAccessKey（V4 签名，管素材）；
+        语音 = AppID + AccessToken（v1）或 ApiKey（v3），管把台词读出来。
+     ⚠️ appId 明文返回（只是应用编号），accessToken / apiKey 只回 hasXxx 布尔，真值不出库。 */
+  adminVolcTtsConfig: () =>
+    request<{ config: { appId: string; cluster: string; defaultVoice: string; enabled: boolean; hasAppId: boolean; hasAccessToken: boolean; hasApiKey: boolean; apiKeyResourceId: string; updatedAt: string | null } }>('admin/volc-tts-config'),
+  saveAdminVolcTtsConfig: (body: { appId?: string; accessToken?: string; apiKey?: string; cluster?: string; defaultVoice?: string; enabled?: boolean; apiKeyResourceId?: string }) =>
+    request<{ ok: boolean; ready: boolean; message: string }>('admin/volc-tts-config', { method: 'PUT', body }),
+  testAdminVolcTts: (body: { text?: string; voiceType?: string }) =>
+    request<{ ok: boolean; audioUrl: string | null; message: string }>('admin/volc-tts-config/test', { method: 'POST', body }),
+
   /* [v292] 本地虚拟人像库：把火山「预置人像库」的素材拉下来转存成本地图。
      ⚠️ 与上面的 adminVolcAssetConfig 方向相反：那个是「把角色资产推去火山」，
         这个是「把火山的预置人像拉进来」。
@@ -1123,12 +1140,76 @@ export const api = {
     request<{ items: PortraitItem[] }>(`portraits${includeDisabled ? '?include_disabled=true' : ''}`),
   importPortraits: (body: { assetIds: string; tags?: string }) =>
     request<PortraitImportResp>('portraits/import', { method: 'POST', body }),
+  /* [v300] 上传自己的形象图（普通用户拿不到火山 asset ID，只能传图）。
+     落库是私有形象：只有本人能改名/下架/删除。 */
+  uploadPortrait: (file: File, name?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (name && name.trim()) form.append('name', name.trim());
+    return request<PortraitItem>('portraits/upload', { method: 'POST', body: form });
+  },
   updatePortrait: (id: string, body: { name?: string; tags?: string }) =>
     request<PortraitItem>(`portraits/${encodeURIComponent(id)}`, { method: 'PUT', body }),
   setPortraitEnabled: (id: string, enabled: boolean) =>
     request<{ ok: boolean }>(`portraits/${encodeURIComponent(id)}/enabled`, { method: 'PATCH', body: { enabled } }),
   deletePortrait: (id: string) =>
     request<{ ok: boolean }>(`portraits/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /* [v303] 形象绑定音色：传空串即解绑。绑完下次选这个形象会自动带出音色 */
+  bindPortraitVoice: (id: string, voiceType: string) =>
+    request<PortraitItem>(`portraits/${encodeURIComponent(id)}/voice`, {
+      method: 'PUT',
+      body: { voiceType },
+    }),
+
+  /* [v293] 数字人口播：一句台词 → TTS 合成音频 → 火山「单图音频驱动」出说话视频。
+     🔴 台词不是「提示词」：火山 s2v 没有文本字段，说什么话完全由音频决定，
+        所以后端必须先把 dialogue 过一遍 TTS。这里看到的一个口头「台词框」，
+        底层是「TTS + 形象创建 + 视频生成」三段调用。 */
+  digitalHumanVoices: () => request<DigitalHumanVoiceResp>('digital-human/voices'),
+  /* [v301] 我的音色：三条来源
+     · from-pool  从系统池添加（复制一份到自己名下，改名不影响别人）—— 零成本
+     · bind       绑定控制台里已复刻好的音色 ID（S_xxx）—— 零成本、立即可用
+     · clone      上传录音真调火山训练 —— **按音色计费**，异步训练，要轮询 status */
+  myVoices: (includeDisabled?: boolean) =>
+    request<MyVoiceListResp>(`my-voices${includeDisabled ? '?include_disabled=true' : ''}`),
+  addVoiceFromPool: (poolId: string) =>
+    request<MyVoice>('my-voices/from-pool', { method: 'POST', body: { poolId } }),
+  bindVoice: (body: { name?: string; voiceType: string; resourceId?: string }) =>
+    request<MyVoice>('my-voices/bind', { method: 'POST', body }),
+  /* [v301] speakerId 是控制台分配的音色「槽位 ID」（S_xxxx）。
+     🔴 V3 复刻接口必须显式传：买的是槽位，每个槽位固定 15 次训练，
+        自己编的 ID 在 V3 下会因为「槽位不存在」直接失败。 */
+  /* [v301] 不再传槽位 ID：槽位是平台资源，由后端自动从池子里分配一个空闲音色位。
+     让普通用户去控制台找「声音ID」是不成立的（那是开发者字段）。 */
+  cloneVoice: (file: File, text: string, name?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('text', text);
+    if (name && name.trim()) form.append('name', name.trim());
+    return request<MyVoice>('my-voices/clone', { method: 'POST', body: form });
+  },
+  refreshVoiceStatus: (id: string) =>
+    request<MyVoice>(`my-voices/${encodeURIComponent(id)}/status`, { method: 'POST' }),
+  previewVoice: (id: string, text?: string) =>
+    request<{ ok: boolean; audioUrl: string | null; reason: string | null }>(
+      `my-voices/${encodeURIComponent(id)}/preview`, { method: 'POST', body: { text: text ?? '' } }),
+  renameVoice: (id: string, name: string) =>
+    request<MyVoice>(`my-voices/${encodeURIComponent(id)}`, { method: 'PUT', body: { name } }),
+  setVoiceEnabled: (id: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`my-voices/${encodeURIComponent(id)}/enabled`, { method: 'PATCH', body: { enabled } }),
+  deleteVoice: (id: string) =>
+    request<{ ok: boolean }>(`my-voices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /* 只合成音频（试听）：不跑视频，所以不扣视频的钱 */
+  digitalHumanTts: (body: { dialogue: string; voiceType?: string }) =>
+    request<{ ok: boolean; audioUrl: string | null; reason: string | null }>('digital-human/tts', { method: 'POST', body }),
+  digitalHumanGenerate: (body: { imageUrl: string; dialogue: string; voiceType?: string; prompt?: string; resolution?: string; portraitId?: string }) =>
+    request<DigitalHumanTaskResp>('digital-human/generate', { method: 'POST', body }),
+  digitalHumanTask: (id: string) =>
+    request<DigitalHumanTask>(`digital-human/task/${encodeURIComponent(id)}`),
+  digitalHumanTasks: (limit?: number) =>
+    request<{ items: DigitalHumanTask[] }>(`digital-human/tasks${limit ? `?limit=${limit}` : ''}`),
+  digitalHumanCancel: (id: string) =>
+    request<{ ok: boolean }>(`digital-human/task/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
 
   adminProviders: () => request<{ providers: ModelProvider[] }>('admin/providers'),
   addProvider: (p: { name: string; type: string; apiUrl: string; models: string[]; status: string; apiKey?: string; authType?: string; protocol?: string; customHeaders?: Record<string, string>; remark?: string }) =>

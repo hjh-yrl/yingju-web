@@ -12,6 +12,7 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  UserSquare,
   Wallet,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,9 @@ export const UserMenu: React.FC = () => {
         { icon: Gift, label: '兑换码管理', to: '/tenant/codes' },
       ]
     : [
+        /* [v300] 我的形象：用户自己上传口播用的脸。放第一项 —— 侧边栏已整体下线，
+           用户弹窗是唯一入口，埋在「积分/设置」后面等于没有。 */
+        { icon: UserSquare, label: '我的形象', to: '/portraits' },
         { icon: Coins, label: '积分管理', to: '/credits' },
         { icon: Settings, label: '个人设置', to: '/settings' },
         { icon: FolderKanban, label: '我的项目', to: '/' },

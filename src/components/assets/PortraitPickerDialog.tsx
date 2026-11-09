@@ -12,6 +12,7 @@
  *   · 空库时明确告诉用户去后台导入，而不是留一个空白网格。
  */
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Check, ImageOff, Loader2, Search, UserRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -27,7 +28,14 @@ type Props = {
   /** 已选中的图 url：打开时预置为选中态，避免同一张图重复加入 */
   selectedUrls?: string[];
   title?: string;
-  onConfirm: (urls: string[]) => void;
+  /**
+   * 选择结果。
+   *
+   * @param urls  选中的图地址（顺序 = 选择顺序，口播的 @图片N 依赖这个下标）
+   * @param items 对应的形象对象。**必须一起给**：调用方要拿 item.voiceType 自动带出
+   *              这个形象绑定的音色，只给 url 就什么都查不到了。
+   */
+  onConfirm: (urls: string[], items: PortraitItem[]) => void;
 };
 
 /** tags 是 JSON 数组字符串，解析失败就当没有标签（脏数据不该炸掉整个网格） */
@@ -55,6 +63,7 @@ export function PortraitPickerDialog({
   const [err, setErr] = useState('');
   const [keyword, setKeyword] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
+  const navigate = useNavigate();
 
   /* 每次打开都重拉：后台可能刚导入/下架了形象，缓存反而会让用户选到已下架的 */
   useEffect(() => {
@@ -93,7 +102,11 @@ export function PortraitPickerDialog({
   };
 
   const confirm = () => {
-    onConfirm(picked);
+    /* 按 url 反查回形象对象：调用方需要 voiceType 去自动选中音色 */
+    const pickedItems = picked
+      .map((u) => items.find((it) => it.imageUrl === u))
+      .filter((x): x is PortraitItem => !!x);
+    onConfirm(picked, pickedItems);
     onOpenChange(false);
   };
 
@@ -133,11 +146,27 @@ export function PortraitPickerDialog({
               加载人像库…
             </div>
           ) : items.length === 0 ? (
-            /* 空库不留白网格：直接告诉用户「去哪加」——这是后台导入口 */
-            <div className="flex h-[180px] flex-col items-center justify-center gap-1.5 text-muted-foreground">
+            /* 空库不留白网格：直接告诉用户「去哪加」。
+               [v300] 现在用户能自己传图了，所以这里先给「我的形象」上传入口，
+               再提管理员的批量导入 —— 否则每个新用户都只能等运营喂图。 */
+            <div className="flex h-[180px] flex-col items-center justify-center gap-2 text-muted-foreground">
               <ImageOff className="h-6 w-6 opacity-40" />
-              <span className="text-xs">人像库还没有形象</span>
-              <span className="text-[11px]">请管理员在「后台 → 本地人像库」导入火山预置形象</span>
+              <span className="text-xs">形象库还没有形象</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                data-testid="portrait-goto-upload"
+                onClick={() => {
+                  // 先关弹窗再跳：这个弹窗挂在项目列表页上，不关会留下一层遮罩
+                  onOpenChange(false);
+                  navigate('/portraits');
+                }}
+              >
+                去上传自己的照片
+              </Button>
+              <span className="text-[11px]">也可以用管理员导入的公共形象</span>
             </div>
           ) : shown.length === 0 ? (
             <div className="flex h-[180px] items-center justify-center text-xs text-muted-foreground">

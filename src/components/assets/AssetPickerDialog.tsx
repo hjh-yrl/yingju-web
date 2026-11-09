@@ -252,21 +252,27 @@ export const AssetPickerDialog: React.FC<Props> = ({
                 <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input className="pl-8" placeholder="搜索角色 / 年龄段 / 造型" value={keyword} onChange={(e) => setKeyword(e.target.value)} data-testid="person-tree-search" />
               </div>
-              {/* [v219] 范围切换：本项目（+未归属） / 我名下全部人物 */}
+              {/* [v219] 范围切换：本项目（+未归属） / 我名下全部人物
+                  [v297] 🔴 「本项目」只有在**传了 projectId** 时才成立：
+                  调用方（数字人口播弹窗挂在首页）没有项目上下文，此时后端拿到 null 就是返回全部人物，
+                  但按钮还高亮着「本项目」＝在骗用户（他以为只看本项目，其实看的是全部）。
+                  故没有 projectId 时直接不渲染「本项目」，也就只剩「全部人物」可选。 */}
               <div className="flex shrink-0 overflow-hidden rounded-md border border-border text-xs">
-                <button
-                  type="button"
-                  data-testid="person-scope-project"
-                  onClick={() => setPersonScopeAll(false)}
-                  className={`px-2.5 py-1.5 transition-colors ${personScopeAll ? 'text-muted-foreground hover:bg-accent' : 'bg-primary text-primary-foreground'}`}
-                >
-                  本项目
-                </button>
+                {projectId && (
+                  <button
+                    type="button"
+                    data-testid="person-scope-project"
+                    onClick={() => setPersonScopeAll(false)}
+                    className={`px-2.5 py-1.5 transition-colors ${personScopeAll ? 'text-muted-foreground hover:bg-accent' : 'bg-primary text-primary-foreground'}`}
+                  >
+                    本项目
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="person-scope-all"
                   onClick={() => setPersonScopeAll(true)}
-                  className={`px-2.5 py-1.5 transition-colors ${personScopeAll ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}
+                  className={`px-2.5 py-1.5 transition-colors ${personScopeAll || !projectId ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}
                 >
                   全部人物
                 </button>

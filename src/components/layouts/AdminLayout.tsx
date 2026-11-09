@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  AudioLines,
   Blocks,
   Building2,
   ChartColumn,
@@ -53,6 +54,9 @@ const NAV = [
      必须紧挨「火山人像库」——两者是同一件事的两端（推上去 / 拉下来），
      分开摆会让人以为重复而找不到。 */
   { to: '/admin/portrait-library', label: '本地人像库', icon: UserRound },
+  /* [v294] 语音合成配置：数字人口播 = 一张脸 + 一段声音，两个配置入口必须相邻。
+     🔴 漏加菜单 = 功能存在但用户点不到（v293 就是只写了「请到后台配置」却无页面） */
+  { to: '/admin/volc-tts', label: '语音合成配置', icon: AudioLines },
   { to: '/admin/stats', label: '数据统计', icon: ChartColumn },
   { to: '/admin/system', label: '系统设置', icon: ShieldCheck },
 ];

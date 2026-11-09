@@ -50,8 +50,10 @@ import {
   type ConfirmPayload,
   type ConversationSummary,
   type PendingCard,
+  type AuditResult,
   confirmToolCall,
   deleteConversation,
+  fetchAudit,
   listConversations,
   listMessages,
   rejectToolCall,
@@ -108,12 +110,39 @@ const PAGE_LABELS: Array<[RegExp, string]> = [
   [/^\/models/, '模型配置'],
 ];
 
-const PRESETS = [
+/* [v305] 前两条保留通用（新用户真的需要），后两条由体检结果动态替换成
+   「带真实数字的本项目问题」—— 用户一眼就知道该点哪个，比写死的通用问题有用得多。
+   体检没结果 / 没选项目时，回退到原来的通用文案，**不出现空按钮**。 */
+const PRESETS_FALLBACK = [
   '第一次使用，怎么开始？',
   '这个项目卡在哪一步了？',
   '视频生成失败怎么办？',
   '视频模型分别多少积分？',
 ];
+
+/** 由体检结果生成两条具体问题（带上数量，让用户知道点了能解决什么）
+ *  [v307] 🔴 必须优先挑「在当前页面真能修」的问题。
+ *  原先只按严重度排序，结果最高优先级的常是 A1（没挂参考图）——
+ *  那条助手没有对应工具，用户点了只会被告知「做不到」。
+ *  可修的挑不出来时，才退回严重度最高的那条（至少让用户知道有这问题）。
+ *  🔴 判据用 t.fixableHere（后端按真实页面算的），不要再拿 !!t.fixWith 近似 ——
+ *  那只说明「有工具」，不说明「这页有」。 */
+function presetsFromAudit(audit: AuditResult | null): string[] {
+  if (!audit || audit.tasks.length === 0) return PRESETS_FALLBACK;
+  const bySeverity = [...audit.tasks].sort((a, b) => a.severity.localeCompare(b.severity));
+  const fixable = bySeverity.filter((t) => canFixHere(t));
+  const pick = (fixable.length > 0 ? fixable : bySeverity).slice(0, 2);
+  const top = pick.map((t) => (t.count > 1 ? `${t.count} ${t.unit}${t.fact}，怎么处理？` : `${t.fact}，怎么处理？`));
+  return [PRESETS_FALLBACK[0], PRESETS_FALLBACK[1], ...top].slice(0, 4);
+}
+
+/** [v307 自检] 一条体检任务在「当前页面」是否真能修。
+ *  唯一判据是后端给的 fixableHere —— 工具是按页面注入的，前端猜不出来。
+ *  fixableHere 为 undefined（旧后端）时按不可修处理：宁可少给一个按钮，
+ *  也不能给一个点了会说「做不到」的按钮。 */
+function canFixHere(t: { fixWith: string; fixableHere?: boolean }): boolean {
+  return !!t.fixWith && t.fixableHere === true;
+}
 
 const SHORTCUTS = [
   { label: '项目列表', to: '/', icon: Clapperboard },
@@ -719,6 +748,11 @@ export const AssistantDock: React.FC<{
   const [convs, setConvs] = useState<ConversationSummary[]>([]);
   const [convLoading, setConvLoading] = useState(false);
   const [convFailed, setConvFailed] = useState(false);
+  /* [v305] 体检：面板一打开就自动跑一次（不经过模型，零积分）。
+     用户不用先开口问，进来就知道这个项目有哪几件事要做。 */
+  const [audit, setAudit] = useState<AuditResult | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const auditAbortRef = useRef<AbortController | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const { refreshProjects } = useApp();
@@ -737,6 +771,27 @@ export const AssistantDock: React.FC<{
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+
+  /* [v305] 体检：面板打开 或 切项目时重跑。纯后端规则、零积分，所以不必吝啬调用。
+     🔴 必须能取消：用户快速切项目时会连发多次，旧请求回来晚于新请求就会把
+        上一个项目的问题显示在新项目上 —— 那种错最伤信任。 */
+  useEffect(() => {
+    if (!open || !projectId) {
+      setAudit(null);
+      return;
+    }
+    auditAbortRef.current?.abort();
+    const ac = new AbortController();
+    auditAbortRef.current = ac;
+    /* [v307 自检] 必须把当前页面传过去：后端据此判断每条任务「在这页点了能不能真修」。
+       漏传的后果是清单把不可修的项也渲染成可点按钮 → 用户点了只听到「我做不到」。 */
+    void fetchAudit(projectId, pageLabel ?? undefined, ac.signal).then((r) => {
+      /* 被取消的请求不要写 state，否则会覆盖新项目的结果 */
+      if (ac.signal.aborted) return;
+      setAudit(r);
+    });
+    return () => ac.abort();
+  }, [open, projectId, pageLabel]);
 
   useEffect(() => {
     if (!open) return;
@@ -1211,6 +1266,8 @@ export const AssistantDock: React.FC<{
   };
 
   const empty = messages.length === 0;
+  /* [v305] 空状态预选：有体检结果就换成这个项目的真实问题（带数量） */
+  const presets = useMemo(() => presetsFromAudit(audit), [audit]);
 
   return (
     <>
@@ -1331,6 +1388,124 @@ export const AssistantDock: React.FC<{
           </span>
         </div>
 
+        {/* ②b [v305] 体检摘要 + 行内清单。
+            只在「真的有问题」时出现：没问题 / 没选项目 / 请求失败 → 整块不渲染，
+            不留一行「暂无问题」占地方（用户反感多余文案）。
+            不用弹窗、不用 toast，就是面板里的一行，点开就地展开。 */}
+        {audit && audit.totalTasks > 0 && view === 'chat' && (
+          <div className={cn('shrink-0 border-b', C.line)}>
+            <button
+              type="button"
+              data-testid="audit-summary"
+              onClick={() => setAuditOpen((v) => !v)}
+              className="flex w-full items-center gap-2 px-4 py-2 text-left transition-colors hover:bg-[#F7F8FD] dark:hover:bg-[#161B26]"
+            >
+              <AlertTriangle
+                className={cn(
+                  'h-3.5 w-3.5 shrink-0',
+                  audit.p0 > 0 ? 'text-[#DC2626] dark:text-[#F87171]' : 'text-[#D97706] dark:text-[#FBBF24]',
+                )}
+              />
+              <span className={cn('min-w-0 flex-1 truncate text-[12px]', C.ink2)}>
+                {/* [v306] 🔴 原先只要 p0=0 就无条件说「不影响出片」，但 S1/S2/S3 都是 P1 且**会直接做错画面**
+                    （角色没资产 / 说话人不在场 / 台词一个镜头念不完）。P1 必须单独成句，不能并进「不影响出片」。
+                    数字也统一用「类」：原来拿 totalTasks（类数）配 p1+p2（行数），两个口径混在一句话里。 */}
+                {audit.p0 > 0 ? (
+                  <>
+                    <span className="text-[#DC2626] dark:text-[#F87171]">{audit.p0} 个问题</span>
+                    会影响出片
+                    {audit.p1 + audit.p2 > 0 && <span className={C.ink3}>，另有 {audit.p1 + audit.p2} 项待处理</span>}
+                  </>
+                ) : audit.p1 > 0 ? (
+                  <>
+                    <span className="text-[#D97706] dark:text-[#FBBF24]">{audit.p1} 个问题</span>
+                    会让画面和剧本对不上
+                    {audit.p2 > 0 && <span className={C.ink3}>，另有 {audit.p2} 项可以优化</span>}
+                  </>
+                ) : (
+                  <>
+                    {audit.p2} 项可以优化
+                    <span className={C.ink3}>（不影响出片）</span>
+                  </>
+                )}
+              </span>
+              <span className={cn('shrink-0 text-[11px]', C.ink5)}>{auditOpen ? '收起' : '看看'}</span>
+            </button>
+
+            {auditOpen && (
+              <div className="max-h-[280px] space-y-1 overflow-y-auto px-3 pb-2.5">
+                {audit.tasks.map((t) => (
+                  <div key={t.code} className="rounded-lg border px-2.5 py-2 border-[#E6E9F2] dark:border-[#222836]">
+                    <div className="flex items-start gap-1.5">
+                      <span
+                        className={cn(
+                          'mt-[1px] shrink-0 rounded px-1 text-[10px] font-medium',
+                          t.severity === 'P0'
+                            ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#3F1D1D] dark:text-[#FCA5A5]'
+                            : t.severity === 'P1'
+                              ? 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#3A2A12] dark:text-[#FCD34D]'
+                              : 'bg-[#F1EFE8] text-[#5F5E5A] dark:bg-[#222836] dark:text-[#9CA3AF]',
+                        )}
+                      >
+                        {t.severity}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className={cn('text-[12px] leading-snug', C.ink2)}>
+                          {t.count > 1 ? (
+                            <>
+                              <b>{t.count}</b> {t.unit} · {t.fact}
+                            </>
+                          ) : (
+                            t.fact
+                          )}
+                        </div>
+                        {t.samples.length > 0 && (
+                          <div className={cn('mt-0.5 truncate text-[11px]', C.ink5)}>
+                            {t.samples.map((s) => s.name).join('、')}
+                            {t.count > t.samples.length ? ' 等' : ''}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {/* 「怎么修」直接问模型 —— 复用现有对话链路，
+                        不在前端新增一套修复交互（那会分叉出两套行为）
+                        [v307] 🔴 判据是 canFixHere(t)，不是 !!t.fixWith。
+                        工具按页面注入，清单却在任何页都显示：只要当前页没这个工具，
+                        按钮就必然以「我做不到」收场 —— 那比不给按钮更气人。
+                        所以这类改成不可点说明 + 明确去哪手动处理。 */}
+                    {canFixHere(t) ? (
+                      <button
+                        type="button"
+                        data-testid={`audit-ask-${t.code}`}
+                        onClick={() =>
+                          void send(
+                            t.count > 1
+                              ? `帮我把这 ${t.count} 个「${t.fact}」的问题处理一下`
+                              : `帮我处理一下：${t.fact}`,
+                          )
+                        }
+                        className="mt-1 text-left text-[11px] text-[#6366F1] hover:underline"
+                      >
+                        {t.suggest}
+                      </button>
+                    ) : (
+                      <div
+                        data-testid={`audit-manual-${t.code}`}
+                        className={cn('mt-1 text-[11px] leading-snug', C.ink4)}
+                      >
+                        <span className="rounded bg-[#EEF1FA] px-1 py-0.5 text-[10px] text-[#5A6178] dark:bg-[#222836] dark:text-[#9CA3AF]">
+                          需手动
+                        </span>
+                        <span className="ml-1">{t.suggest}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 对话体 */}
         <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {view === 'history' ? (
@@ -1407,7 +1582,7 @@ export const AssistantDock: React.FC<{
                 都可以问我。
               </p>
               <div className="mt-6 space-y-2.5 pb-2">
-                {PRESETS.map((q, i) => (
+                {presets.map((q, i) => (
                   <button
                     key={q}
                     type="button"

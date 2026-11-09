@@ -22,6 +22,8 @@ const ModelsPage = lazy(() => import('@/pages/ModelsPage').then((m) => ({ defaul
 const CreditsPage = lazy(() => import('@/pages/CreditsPage').then((m) => ({ default: m.CreditsPage })));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage').then((m) => ({ default: m.AssetsPage })));
+/* [v300] 我的形象：用户自行上传/管理口播用的「脸」（与后台 /admin/portrait-library 分工不同） */
+const PortraitsPage = lazy(() => import('@/pages/PortraitsPage').then((m) => ({ default: m.PortraitsPage })));
 const AssetGenerationTasksPage = lazy(() => import('@/pages/assets/AssetGenerationTasksPage').then((m) => ({ default: m.AssetGenerationTasksPage })));
 const TenantsPage = lazy(() => import('@/pages/admin/TenantsPage').then((m) => ({ default: m.TenantsPage })));
 const ProvidersPage = lazy(() => import('@/pages/admin/ProvidersPage').then((m) => ({ default: m.ProvidersPage })));
@@ -44,6 +46,8 @@ const VoiceLibraryPage = lazy(() => import('@/pages/admin/VoiceLibraryPage').the
 const ScriptWorkflowPage = lazy(() => import('@/pages/admin/ScriptWorkflowPage').then((m) => ({ default: m.default })));
 /* [B6-需求3] admin 火山虚拟人像库配置 */
 const VolcAssetPage = lazy(() => import('@/pages/admin/VolcAssetPage').then((m) => ({ default: m.VolcAssetPage })));
+/* [v294] 火山语音合成配置：数字人口播的前置依赖（v293 只做了拦截提示，没有配置页） */
+const VolcTtsPage = lazy(() => import('@/pages/admin/VolcTtsPage').then((m) => ({ default: m.VolcTtsPage })));
 /* [v292] 本地人像库：与「火山人像库」方向相反（那个是推上去，这个拉下来） */
 const PortraitLibraryPage = lazy(() => import('@/pages/admin/PortraitLibraryPage').then((m) => ({ default: m.PortraitLibraryPage })));
 const TenantDashboardPage = lazy(() => import('@/pages/tenant/TenantDashboardPage').then((m) => ({ default: m.TenantDashboardPage })));
@@ -119,6 +123,8 @@ export const routes: RouteConfig[] = [
   { name: '资产库', path: '/assets', element: <RequireUser><UserLayout><AssetsPage /></UserLayout></RequireUser> },
   { name: '资产生成任务', path: '/assets/tasks', element: <RequireUser><UserLayout><AssetGenerationTasksPage /></UserLayout></RequireUser> },
   { name: '积分管理', path: '/credits', element: <RequireUser><UserLayout><CreditsPage /></UserLayout></RequireUser> },
+  /* [v300] 我的形象：入口挂在右上角用户弹窗（UserMenu），路由必须与之一致 */
+  { name: '我的形象', path: '/portraits', element: <RequireUser><UserLayout><PortraitsPage /></UserLayout></RequireUser> },
   { name: '个人设置', path: '/settings', element: <RequireUser><UserLayout><SettingsPage /></UserLayout></RequireUser> },
 
   /* 管理后台 */
@@ -152,6 +158,9 @@ export const routes: RouteConfig[] = [
   /* [v292] 本地人像库：把火山预置人像拉回来转存，供口播/数字人挑脸。
      与上一项紧邻——两者是同一件事的两端（推上去 / 拉下来），菜单里分开摆容易找不到。 */
   { name: '本地人像库', path: '/admin/portrait-library', element: <RequireAdmin><AdminLayout><PortraitLibraryPage /></AdminLayout></RequireAdmin> },
+  /* [v294] 语音合成配置：紧挨人像库 —— 数字人口播需要「一张脸 + 一段声音」，
+     两个配置入口摆在一起才不容易漏掉其中一个 */
+  { name: '语音合成配置', path: '/admin/volc-tts', element: <RequireAdmin><AdminLayout><VolcTtsPage /></AdminLayout></RequireAdmin> },
 
   /* 租户子后台 */
   { name: '租户仪表盘', path: '/tenant/dashboard', element: <RequireTenantAdmin><TenantLayout><TenantDashboardPage /></TenantLayout></RequireTenantAdmin> },

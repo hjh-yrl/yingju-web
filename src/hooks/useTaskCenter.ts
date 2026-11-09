@@ -11,7 +11,10 @@ import { api } from '@/services/api';
 import { loadReverseRetryParams } from '@/services/videoReverseRetryParams';
 import type { Pipeline } from '@/types';
 
-export type TaskType = 'asset' | 'video' | 'script' | 'narration';
+/* [v296] digitalHuman：数字人口播。它和 narration（口播提示词）是两条不同的链路
+   （数据源、状态机、点击行为全不同），故**不能复用** narration 类型：
+   复用会让卡片点进分镜管理页，而用户要的是「点回数字人弹窗看结果」。 */
+export type TaskType = 'asset' | 'video' | 'script' | 'narration' | 'digitalHuman';
 export type TaskStatus = 'running' | 'done' | 'failed';
 
 export interface TaskItem {
@@ -117,6 +120,10 @@ export interface TaskItem {
      此时任务卡再提示「点击查看拆解结果并确认导入」就是误导（没有需要确认的东西了）。
      只影响**文案**，点击行为不变（仍打开弹窗看导入完成态与生成进度入口）。 */
   reverseImported?: boolean;
+  /* [v296] 数字人口播任务的原始 id（= digital_human_task.id）。
+     用途：点卡片时带 `?dhTask=<id>` 回首页，由 DigitalHumanDialog 按这个 id 恢复结果。
+     id 本身是 `dh-<uuid>` 形态（带类型前缀，与其它任务同族），不能直接当接口参数用。 */
+  digitalHumanTaskId?: string;
 }
 
 /* [v162e-5] 任务树子项（批量生成里的一张图） */
@@ -201,7 +208,28 @@ export interface TaskGroups {
   failed: TaskItem[];
 }
 
-export const TYPE_LABEL: Record<TaskType, string> = { asset: '资产', video: '视频', script: '剧本', narration: '口播' };
+export const TYPE_LABEL: Record<TaskType, string> = {
+  asset: '资产', video: '视频', script: '剧本', narration: '口播', digitalHuman: '数字人',
+};
+
+/**
+ * [v296] 数字人口播任务的卡片标题。
+ * 与 narration 一样，乐观插入与后端列表**共用这一个函数**，避免覆盖瞬间文案跳动。
+ */
+export const digitalHumanTaskTitle = (): string => '数字人口播';
+
+/**
+ * [v296] 数字人任务状态 → 卡片进度百分比。
+ * 这条链路后端没有真实百分比，但用户需要「在侧边栏能看到它走到哪一步」，
+ * 所以按四个实际阶段给粗粒度刻度（tts → creating → generating → done）。
+ * 🔴 刻度只用于**展示**，不要拿它做任何判断（判断一律用 status）。
+ */
+export const DH_STAGE_PROGRESS: Record<string, number> = {
+  pending: 3, tts: 15, creating: 35, generating: 70, done: 100,
+};
+
+/** 运行中（需要轮询/显示进行中）的数字人状态集合。终态有 done / failed / cancelled 三种。 */
+export const DH_RUNNING = new Set(['pending', 'tts', 'creating', 'generating']);
 
 /**
  * [v239] 口播任务的卡片标题。
@@ -284,6 +312,10 @@ const buildItems = async (): Promise<TaskItem[]> => {
      它必须是**后端列表**的一部分，否则前端乐观插入的条目会在下一轮重建时被冲掉。
      排在这里（script 之后）是为了不打乱既有三路的先后，串行口径不变。 */
   const narrationRes = await safe(api.narrationTasks());
+  /* [v296] 数字人口播任务（最近 30 条）。
+     与 v239 的口播同理：**必须是后端列表的一部分**，否则前端乐观插入的条目
+     会在下一轮 buildItems 重建时被冲掉（用户看到任务闪一下就消失）。 */
+  const dhRes = await safe(api.digitalHumanTasks(30));
   /* [V10] 一键流程：拉一次用于给 script 任务补 pipelineStatus/pipelineStage，
      并把「流程本身」也作为可操作条目暴露（暂停/继续按钮在 TaskCenter 上） */
   const pipelineRes = await safe(api.listPipelines());
@@ -491,6 +523,39 @@ const buildItems = async (): Promise<TaskItem[]> => {
     }
   } else if (narrationRes.status === 429 || narrationRes.status === 503) rateLimited = true;
 
+  /* [v296] 数字人口播任务 → 任务卡。
+     用户要求：「点口播生成直接关掉弹窗，在右边侧边栏建个任务，等视频生成之后再弹窗打开」。
+     所以这条链路的结果**只能靠任务栏承载**，卡片信息必须够用：
+       · status 用四个中间态合并成 running（卡片据此显示进行中/转圈）；
+       · step 用后端 currentStep 原文（排队中 / 合成语音中 / 创建数字人形象中 / 生成视频中）；
+       · progress 按 DH_STAGE_PROGRESS 给粗刻度，让进度条真的会动。
+     id 用 `dh-<uuid>`，与乐观插入同一个 key → 下一轮原地覆盖而不是新增两条。 */
+  if (dhRes.ok) {
+    for (const t of dhRes.value.items) {
+      const raw = (t.status || '').trim();
+      const status: TaskStatus = DH_RUNNING.has(raw) ? 'running' : raw === 'failed' ? 'failed' : 'done';
+      list.push({
+        id: `dh-${t.id}`,
+        type: 'digitalHuman',
+        title: digitalHumanTaskTitle(),
+        status,
+        progress: DH_STAGE_PROGRESS[raw] ?? (status === 'done' ? 100 : 0),
+        /* [v296] updatedAt 由后端 v296 起返回（任务卡的「总耗时」靠它）。
+           后端老版本没这个字段时退回 createdAt —— 宁可显示 0s，也不能是空串（排序会乱）。 */
+        startedAt: t.createdAt || '',
+        updatedAt: t.updatedAt || t.createdAt || '',
+        /* step 只在**运行中**传：后端终态的 currentStep 是「已完成 / 已失败」，
+           与卡片上的状态文案完全重复，会渲染成「已完成 已完成」（实测看到）。
+           第 2 行的状态本身已经说明终态，step 只在「走到哪一步」时才有信息量。 */
+        step: status === 'running' ? ((t.currentStep || '').trim() || undefined) : undefined,
+        error: t.error || undefined,
+        /* 用户取消（后端 status=cancelled）：归 done 分组，但文案要显示「已取消」 */
+        cancelled: raw === 'cancelled',
+        digitalHumanTaskId: t.id,
+      });
+    }
+  } else if (dhRes.status === 429 || dhRes.status === 503) rateLimited = true;
+
   /* v49(问题2): 按任务开始时间倒序（谁后生成谁在前）；无开始时间的按 updatedAt 兜底
      [v146-P0] 详见 sortDescByStart：原字符串比较被 `yyyy/M/d` 非零填充格式坑死 */
   list.sort(sortDescByStart);
@@ -621,10 +686,16 @@ const tick = async () => {
       return p && p.status === 'running' && (it.status === 'done' || it.status === 'failed');
     });
     for (const c of changed) {
-      if (c.status === 'done') {
-        toast.success(`「${c.title}」已完成`, { id: c.id });
-      } else {
-        toast.error(`「${c.title}」执行失败`, { id: c.id });
+      /* [v296] 🔴 数字人口播**不弹 toast**：
+         这条链路的完成反馈是「弹窗自动重新打开 + 播放器直接给到」，任务栏卡片也会同步变绿。
+         再弹一个 toast 就是同一件事通知三遍，而且用户硬性要求不要 toast 式反馈
+         （原话：「不要有这些傻逼弹窗」）。事件照常派发，不影响的页面刷新逻辑。 */
+      if (c.type !== 'digitalHuman') {
+        if (c.status === 'done') {
+          toast.success(`「${c.title}」已完成`, { id: c.id });
+        } else {
+          toast.error(`「${c.title}」执行失败`, { id: c.id });
+        }
       }
       try {
         window.dispatchEvent(new CustomEvent('yingju:task-change', {
@@ -933,6 +1004,39 @@ export const insertOptimisticNarrationTask = (opts: {
     startedAt,
     updatedAt: startedAt,
     step: '准备中…',
+    optimistic: true,
+  };
+  state = { items: [item, ...state.items], loading: false, inProgress: state.inProgress + 1 };
+  listeners.forEach((l) => l());
+};
+
+/* [v296] 乐观插入：**数字人口播**提交成功后立刻出现在任务栏（毫秒级）。
+ *
+ * 为什么必须有：这条链路的交互是「点生成 → 弹窗立刻关闭 → 进度交给右侧任务栏」。
+ * 弹窗关掉之后，用户唯一的反馈来源就是任务栏 —— 哪怕晚 300ms 出现，
+ * 体感也是「点了什么都没发生，弹窗还自己关了」。所以先本地同步插，再静默拉真数据。
+ *
+ * 口径与 insertOptimisticNarrationTask 完全一致：id 用 `dh-<taskId>`，
+ * 与 buildItems 的 dh 分支同一个 key → 下一轮轮询原地覆盖，不会出现两条。
+ * ⚠️ step 文案与后端 submit() 落库时的 currentStep（「排队中」）逐字一致，避免覆盖瞬间跳文案。
+ */
+export const insertOptimisticDigitalHumanTask = (opts: {
+  taskId: string;
+  startedAt?: string;
+}): void => {
+  const id = `dh-${opts.taskId}`;
+  if (state.items.some((it) => it.id === id)) return;   /* 已存在（轮询抢先）则不重复插 */
+  const startedAt = opts.startedAt || new Date().toISOString();
+  const item: TaskItem = {
+    id,
+    type: 'digitalHuman',
+    title: digitalHumanTaskTitle(),
+    status: 'running',
+    progress: DH_STAGE_PROGRESS.pending,
+    startedAt,
+    updatedAt: startedAt,
+    step: '排队中',
+    digitalHumanTaskId: opts.taskId,
     optimistic: true,
   };
   state = { items: [item, ...state.items], loading: false, inProgress: state.inProgress + 1 };
