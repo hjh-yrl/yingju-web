@@ -18,11 +18,13 @@ import {
   Pencil,
   Power,
   ShieldCheck,
+  Shirt,
   Trash2,
   UserSquare,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -57,6 +59,7 @@ function sizeOk(w: number | null, h: number | null): boolean {
 }
 
 export const PortraitsPage: React.FC = () => {
+  const navigate = useNavigate();
   /* [v301] 「形象 / 音色」两个 Tab：口播要的是「一张脸 + 一个声音」，摆在一起最顺手 */
   const [tab, setTab] = useState<'portrait' | 'voice'>('portrait');
   const [items, setItems] = useState<PortraitItem[]>([]);
@@ -245,14 +248,27 @@ export const PortraitsPage: React.FC = () => {
 
   return (
     <div className="mx-auto w-full max-w-[1400px] p-4 md:p-6">
-      <div className="mb-4">
-        <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-          <UserSquare className="h-5 w-5 text-primary" />
-          我的形象
-        </h1>
-        <p className="text-muted-foreground mt-1 text-sm">
-          数字人口播要「一张脸 + 一个声音」，这两样都在这里管。
-        </p>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+            <UserSquare className="h-5 w-5 text-primary" />
+            我的形象
+          </h1>
+          <p className="text-muted-foreground mt-1 text-sm">
+            数字人口播要「一张脸 + 一个声音」，这两样都在这里管。
+          </p>
+        </div>
+        {/* [v308] 形象换装入口：把「随便传一张照片」升级成「传照片 + 换行头」。
+            放在页头而不是导航栏 —— 它是「我的形象」的一个动作，不是并列页面。 */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => navigate('/portraits/dress-up')}
+          data-testid="to-dress-up"
+        >
+          <Shirt className="mr-1.5 h-4 w-4" />
+          去换装
+        </Button>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v === 'voice' ? 'voice' : 'portrait')} className="space-y-4">

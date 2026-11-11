@@ -191,6 +191,29 @@ export const DashboardPage: React.FC = () => {
     setSearchParams((prev) => { prev.delete('dhTask'); return prev; }, { replace: true });
   }, [searchParams, setSearchParams]);
 
+  /* [v308] 形象换装页点「去口播」→ `/?dhPortrait=<portraitId>`：打开弹窗并预填这张成品。
+     传 id 不传 URL：地址栏里塞一长串图片地址既难看又会被各种转发弄坏；
+     id 是稳定的，查一次列表就能拿到地址（列表本来就按「公共 + 自己」过滤）。
+     🔴 仍必须是 `/?`：本页挂在 `/`，写 `/dashboard` 会命中通配兜底把 query 丢掉（v296 踩过）。 */
+  const [digitalHumanPortraitUrl, setDigitalHumanPortraitUrl] = useState('');
+  useEffect(() => {
+    const pid = searchParams.get('dhPortrait') || '';
+    if (!pid) return;
+    setSearchParams((prev) => { prev.delete('dhPortrait'); return prev; }, { replace: true });
+    void (async () => {
+      try {
+        const r = await api.listPortraits(true);
+        const hit = r.items?.find((x) => x.id === pid);
+        if (hit?.imageUrl) {
+          setDigitalHumanPortraitUrl(hit.imageUrl);
+          setDigitalHumanOpen(true);
+        }
+      } catch {
+        /* 查不到就只是不预填，弹窗本身照常可用 —— 不能因为这一步失败就把入口堵死 */
+      }
+    })();
+  }, [searchParams, setSearchParams]);
+
   /* [v133l] 顶部 + 按钮带 ?create=1 参数 → 自动弹出新建弹窗；
      弹窗关闭后清除参数避免二次弹出
      [v181][bugfix] 依赖改为 searchParams：原先空依赖只在挂载时执行一次，
@@ -614,6 +637,7 @@ export const DashboardPage: React.FC = () => {
         open={digitalHumanOpen}
         onOpenChange={setDigitalHumanOpen}
         initialTaskId={digitalHumanTaskId || undefined}
+        initialImageUrl={digitalHumanPortraitUrl || undefined}
       />
 
       {/* [v237] 口播视频生成：关窗后任务仍在跑，生成完自动重新弹窗（逻辑在组件内轮询） */}

@@ -82,6 +82,11 @@ import type {
   DigitalHumanTask,      // [v293] 数字人口播任务
   DigitalHumanTaskResp,  // [v293]
   DigitalHumanVoiceResp, // [v293]
+  FigurePhoto,          // [v308] 形象换装-照片校验
+  LookItem,             // [v308] 形象换装-单品库
+  FigureOutfit,         // [v308] 形象换装-换装记录
+  FigureOutfitList,     // [v308]
+  LookItemModel,        // [v308]
 } from '@/types';
 /* [v278] 「项目统计变了」信号：步骤条的完成态来自 useApp().projects，而那份列表只在布局挂载时拉一次。
    写接口成功后在这里统一广播一次 → 步骤条自动跟上（导入剧本后「下一步」立刻从剧本确认变成分镜制作）。 */
@@ -1160,6 +1165,109 @@ export const api = {
       method: 'PUT',
       body: { voiceType },
     }),
+
+  /* ---------------- [v308] 形象换装 ----------------
+     链路：传照片 → 校验（人脸/正脸/清晰/构图）→ 挑单品 → 换装出图 → 存进「我的形象」→ 去口播。
+     🔴 换装是**付费**的（一张图一份积分），dressUpFigure 失败后端会自动退款。 */
+
+  /** 上传照片并立即校验。即使 ok=false，返回的 imageUrl 也已存好，换一张重传即可 */
+  uploadFigurePhoto: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<FigurePhoto>('figures/photos', { method: 'POST', body: form });
+  },
+  /** 可选单品。category 不传则三类全返回；style 建议传（混搭风格会拼出贴纸感） */
+  listLookItems: (category?: string, style?: string) => {
+    const q = new URLSearchParams();
+    if (category) q.set('category', category);
+    if (style) q.set('style', style);
+    const qs = q.toString();
+    return request<{ items: LookItem[] }>(`look-items${qs ? `?${qs}` : ''}`);
+  },
+  /** 执行换装（付费，同步等待出图，正常 20~60s） */
+  dressUpFigure: (body: {
+    baseImageUrl: string;
+    outfitId?: string | null;
+    hairId?: string | null;
+    shoesId?: string | null;
+    modelCode?: string | null;
+  }) => request<FigureOutfit>('figures/dress-up', { method: 'POST', body }),
+  /** 我的换装记录（新在前），附带当前单张价格 */
+  listFigureOutfits: (limit?: number) =>
+    request<FigureOutfitList>(`figures/outfits${limit ? `?limit=${limit}` : ''}`),
+  /** 把成品存进「我的形象」。幂等：重复调用返回同一条，不会堆出多份 */
+  saveFigureOutfit: (id: string, name?: string) =>
+    request<PortraitItem>(`figures/outfits/${encodeURIComponent(id)}/save`, {
+      method: 'POST',
+      body: { name: name ?? null },
+    }),
+
+  /** [v309] 用户自己上传一件单品（免费；落成自己的单品，只有本人挑得到） */
+  uploadLookItem: (
+    file: File,
+    meta: { category: string; name?: string; styleTag?: string; gender?: string },
+  ) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('category', meta.category);
+    if (meta.name) form.append('name', meta.name);
+    if (meta.styleTag) form.append('styleTag', meta.styleTag);
+    if (meta.gender) form.append('gender', meta.gender);
+    return request<LookItem>('look-items', { method: 'POST', body: form });
+  },
+  /** [v309] 删除自己上传的单品；被换装记录引用过的只下架不删（deleted=false） */
+  deleteLookItem: (id: string) =>
+    request<{ deleted: boolean; disabled: boolean }>(`look-items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  /* 后台：单品库维护 */
+  adminListLookItems: (category?: string) =>
+    request<{ items: LookItem[] }>(
+      `admin/look-items${category ? `?category=${encodeURIComponent(category)}` : ''}`,
+    ),
+  adminUploadLookItem: (
+    file: File,
+    meta: { category: string; name?: string; styleTag?: string; gender?: string },
+  ) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('category', meta.category);
+    if (meta.name) form.append('name', meta.name);
+    if (meta.styleTag) form.append('styleTag', meta.styleTag);
+    if (meta.gender) form.append('gender', meta.gender);
+    return request<LookItem>('admin/look-items/upload', { method: 'POST', body: form });
+  },
+  /** 从人物照里抠出某类单品（**付费**，一张图一份积分）*/
+  adminExtractLookItem: (body: { refImageUrl: string; category: string; modelCode?: string }) =>
+    request<{ imageUrl: string; simulated: boolean; creditCost: number }>(
+      'admin/look-items/extract',
+      { method: 'POST', body },
+    ),
+  adminCreateLookItem: (body: {
+    category: string;
+    name?: string;
+    imageUrl: string;
+    styleTag?: string;
+    gender?: string;
+    tags?: string;
+  }) => request<LookItem>('admin/look-items', { method: 'POST', body }),
+  adminUpdateLookItem: (
+    id: string,
+    body: { name?: string; styleTag?: string; gender?: string; sortNo?: number; tags?: string },
+  ) => request<LookItem>(`admin/look-items/${encodeURIComponent(id)}`, { method: 'PUT', body }),
+  adminSetLookItemEnabled: (id: string, enabled: boolean) =>
+    request<LookItem>(`admin/look-items/${encodeURIComponent(id)}/enabled`, {
+      method: 'PATCH',
+      body: { enabled },
+    }),
+  /** 删除。被换装记录引用过的只下架不删（deleted=false） */
+  adminDeleteLookItem: (id: string) =>
+    request<{ deleted: boolean; disabled: boolean }>(
+      `admin/look-items/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  adminLookItemModels: () => request<LookItemModel[]>('admin/look-items/models'),
 
   /* [v293] 数字人口播：一句台词 → TTS 合成音频 → 火山「单图音频驱动」出说话视频。
      🔴 台词不是「提示词」：火山 s2v 没有文本字段，说什么话完全由音频决定，

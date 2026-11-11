@@ -34,6 +34,9 @@ type Props = {
      任务栏（UserLayout）与弹窗（DashboardPage）没有共同父级，状态传不过来，
      所以走 URL 参数 —— 顺带让「刷新后仍能恢复」自然成立。 */
   initialTaskId?: string;
+  /* [v308] 从「形象换装」点「去口播」进来时预填的形象图。
+     不预填的话用户刚换好一套行头，进来还得在人像库里再翻一次自己刚存的图。 */
+  initialImageUrl?: string;
 };
 
 /** 轮询间隔：一次 15s 视频实测几十秒到几分钟，3 秒足够灵敏 */
@@ -53,7 +56,7 @@ const STATUS_TEXT: Record<string, string> = {
 /** 中间态集合：这些状态下才需要轮询 */
 const RUNNING = new Set(['pending', 'tts', 'creating', 'generating']);
 
-export function DigitalHumanDialog({ open, onOpenChange, initialTaskId }: Props) {
+export function DigitalHumanDialog({ open, onOpenChange, initialTaskId, initialImageUrl }: Props) {
   /* ---- 形象 ---- */
   const [imageUrl, setImageUrl] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -157,6 +160,19 @@ export function DigitalHumanDialog({ open, onOpenChange, initialTaskId }: Props)
     if (!imageUrl && task.imageUrl) setImageUrl(task.imageUrl);
     if (!dialogue && task.dialogue) setDialogue(task.dialogue);
   }, [task, imageUrl, dialogue]);
+
+  /* [v308] 从「形象换装」点「去口播」进来：预填刚存的那张成品。
+     🔴 用 ref 记「已经应用过哪一张」而不是「imageUrl 非空就跳过」：
+       用户是明确点进来的，就是要用这张新图 —— 若因上一次已选过形象就跳过，
+       他会以为自己刚存的形象没生效。同一张图重复打开弹窗不重复覆盖。 */
+  const appliedInitialRef = useRef('');
+  useEffect(() => {
+    if (!open || !initialImageUrl) return;
+    if (appliedInitialRef.current === initialImageUrl) return;
+    appliedInitialRef.current = initialImageUrl;
+    setImageUrl(initialImageUrl);
+    setImageLabel('我的形象');
+  }, [open, initialImageUrl]);
 
   const resetAll = useCallback(() => {
     /* [v295] 🔴 保留形象，只清「这一条」的输入。

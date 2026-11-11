@@ -1546,3 +1546,77 @@ export interface MyVoiceListResp {
       [v302] 界面不再展示，也不再拿它拦提交 —— 满了后端会自动回收最久未用的 */
   slotFree?: number;
 }
+
+/* ================= [v308] 形象换装 ================= */
+
+/**
+ * 照片校验结果。
+ *
+ * 🔴 `checked` 与 `ok` 是两个不同的判断，界面必须分开说：
+ * - `checked=false` → **没校验成功**（上游不可用/解析失败），提示「稍后重试」，不要怪照片；
+ * - `checked=true, ok=false` → 校验跑了，**照片确实不能用**，直接展示 `reason` 让用户重拍。
+ * 混成一个布尔值就会出现「网络抖了一下却提示你照片里没有人」。
+ */
+export interface FigurePhoto {
+  imageUrl: string;
+  width: number | null;
+  height: number | null;
+  checked: boolean;
+  ok: boolean;
+  faceCount: number;
+  frontFace: boolean;
+  sharp: boolean;
+  /** FULL=能看到脚（可换鞋）；HALF=只有上半身；NONE=没有人 */
+  framing: 'FULL' | 'HALF' | 'NONE' | string;
+  gender: string;
+  /** 人脸框，0~1000 归一化 [x, y, w, h]；按百分比定位，别按像素 */
+  box: number[];
+  reason: string;
+}
+
+/** 预置单品：服饰 / 发型 / 鞋子 */
+export interface LookItem {
+  id: string;
+  category: '服饰' | '发型' | '鞋子' | string;
+  name: string;
+  /** 透明底单品图（本地存储地址） */
+  imageUrl: string;
+  /** 风格分组；混搭不同分组会拼出「贴纸感」 */
+  styleTag: string;
+  gender: 'all' | 'male' | 'female' | string;
+  tags: string;
+  enabled: boolean;
+  sortNo: number;
+  /** true=运营预置（所有人可见，用户不可删改） */
+  platform: boolean;
+}
+
+/** 一次换装记录 */
+export interface FigureOutfit {
+  id: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  baseImageUrl: string;
+  resultUrl: string | null;
+  /** 已保存进「我的形象」后的 portrait_library.id；null=还没保存 */
+  portraitId: string | null;
+  outfitId: string | null;
+  hairId: string | null;
+  shoesId: string | null;
+  modelCode: string;
+  errorReason: string;
+  creditsCost: number;
+  createdAt: string;
+}
+
+export interface FigureOutfitList {
+  items: FigureOutfit[];
+  /** 当前单张图价格，按钮旁显示「消耗 N 积分」 */
+  creditCost: number;
+}
+
+/** 后台「从照片抠单品」可选模型 */
+export interface LookItemModel {
+  modelCode: string;
+  modelName: string;
+  isDefault: boolean;
+}

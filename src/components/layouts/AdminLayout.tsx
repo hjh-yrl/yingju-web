@@ -19,6 +19,7 @@ import {
   ScrollText,
   Palette,
   FileCode2,
+  Shirt,
   UserSquare,
   UserRound,
   Workflow,
@@ -54,6 +55,10 @@ const NAV = [
      必须紧挨「火山人像库」——两者是同一件事的两端（推上去 / 拉下来），
      分开摆会让人以为重复而找不到。 */
   { to: '/admin/portrait-library', label: '本地人像库', icon: UserRound },
+  /* [v308] 换装单品库：管「身上穿的」（服饰/发型/鞋子），与上面的「脸」配套。
+     🔴 必须紧邻本地人像库 —— 换装 = 一张脸 + 一套行头，两个入口摆远了运营会漏掉一个；
+     漏加这条菜单就是「功能存在但点不到」（v231/v293 都栽过）。 */
+  { to: '/admin/look-library', label: '换装单品库', icon: Shirt },
   /* [v294] 语音合成配置：数字人口播 = 一张脸 + 一段声音，两个配置入口必须相邻。
      🔴 漏加菜单 = 功能存在但用户点不到（v293 就是只写了「请到后台配置」却无页面） */
   { to: '/admin/volc-tts', label: '语音合成配置', icon: AudioLines },

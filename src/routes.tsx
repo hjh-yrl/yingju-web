@@ -24,6 +24,10 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ de
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 /* [v300] 我的形象：用户自行上传/管理口播用的「脸」（与后台 /admin/portrait-library 分工不同） */
 const PortraitsPage = lazy(() => import('@/pages/PortraitsPage').then((m) => ({ default: m.PortraitsPage })));
+/* [v308] 形象换装：传照片 → 换服饰/发型/鞋 → 存进「我的形象」→ 去口播 */
+const DressUpPage = lazy(() => import('@/pages/figure/DressUpPage').then((m) => ({ default: m.DressUpPage })));
+/* [v308] 后台：形象换装的单品库（服饰/发型/鞋子） */
+const LookLibraryPage = lazy(() => import('@/pages/admin/LookLibraryPage').then((m) => ({ default: m.LookLibraryPage })));
 const AssetGenerationTasksPage = lazy(() => import('@/pages/assets/AssetGenerationTasksPage').then((m) => ({ default: m.AssetGenerationTasksPage })));
 const TenantsPage = lazy(() => import('@/pages/admin/TenantsPage').then((m) => ({ default: m.TenantsPage })));
 const ProvidersPage = lazy(() => import('@/pages/admin/ProvidersPage').then((m) => ({ default: m.ProvidersPage })));
@@ -125,6 +129,9 @@ export const routes: RouteConfig[] = [
   { name: '积分管理', path: '/credits', element: <RequireUser><UserLayout><CreditsPage /></UserLayout></RequireUser> },
   /* [v300] 我的形象：入口挂在右上角用户弹窗（UserMenu），路由必须与之一致 */
   { name: '我的形象', path: '/portraits', element: <RequireUser><UserLayout><PortraitsPage /></UserLayout></RequireUser> },
+  /* [v308] 形象换装：从「我的形象」页点「去换装」进来。visible:false —— 不进左侧导航，
+     它是「我的形象」的一个动作而不是一个并列页面（避免导航栏越堆越长）。 */
+  { name: '形象换装', path: '/portraits/dress-up', element: <RequireUser><UserLayout><DressUpPage /></UserLayout></RequireUser>, visible: false },
   { name: '个人设置', path: '/settings', element: <RequireUser><UserLayout><SettingsPage /></UserLayout></RequireUser> },
 
   /* 管理后台 */
@@ -158,6 +165,9 @@ export const routes: RouteConfig[] = [
   /* [v292] 本地人像库：把火山预置人像拉回来转存，供口播/数字人挑脸。
      与上一项紧邻——两者是同一件事的两端（推上去 / 拉下来），菜单里分开摆容易找不到。 */
   { name: '本地人像库', path: '/admin/portrait-library', element: <RequireAdmin><AdminLayout><PortraitLibraryPage /></AdminLayout></RequireAdmin> },
+  /* [v308] 形象换装单品库：紧挨「本地人像库」——两者是同一件事的两端
+     （人像库管「脸」，单品库管「身上穿的」），摆远了运营会漏掉其中一个 */
+  { name: '换装单品库', path: '/admin/look-library', element: <RequireAdmin><AdminLayout><LookLibraryPage /></AdminLayout></RequireAdmin> },
   /* [v294] 语音合成配置：紧挨人像库 —— 数字人口播需要「一张脸 + 一段声音」，
      两个配置入口摆在一起才不容易漏掉其中一个 */
   { name: '语音合成配置', path: '/admin/volc-tts', element: <RequireAdmin><AdminLayout><VolcTtsPage /></AdminLayout></RequireAdmin> },
